@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Drives fsh-rust through a pseudo-terminal to check the line editor.
+
+Runs in a throwaway HOME, so the real history and config are untouched.
+
+    cargo build --release && python3 tests/interactive.py
+"""
+
+import os
+import pty
+import select
+import sys
+import tempfile
+import time
+
+BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "release", "fsh")
+
+
+def read_available(fd, wait=0.4):
+    """Returns everything the shell prints until it stays quiet for `wait` seconds."""
+    data = b""
+    while True:
+        ready, _, _ = select.select([fd], [], [], wait)
+        if not ready:
+            return data.decode("utf-8", "replace")
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            return data.decode("utf-8", "replace")
+        if not chunk:
+            return data.decode("utf-8", "replace")
+        data += chunk
+
+
+def main():
+    home = tempfile.mkdtemp()
+    with open(os.path.join(home, ".fsh_history"), "w") as f:
+        f.write("1|echo old-one\n2|echo old-two\n")
+    os.mkdir(os.path.join(home, "alpha_dir"))
+    open(os.path.join(home, "alpha_file.txt"), "w").close()
+    open(os.path.join(home, "beta.txt"), "w").close()
+
+    env = dict(os.environ, HOME=home, SHELL="/bin/sh", TERM="xterm-256color")
+    env.pop("NO_COLOR", None)
+
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(home)
+        os.execve(BIN, [BIN], env)
+
+    failures = []
+
+    def step(name, keys, expect, absent=None):
+        os.write(fd, keys)
+        out = read_available(fd)
+        if expect not in out:
+            failures.append(f"{name}: expected {expect!r} in {out!r}")
+        if absent is not None and absent in out:
+            failures.append(f"{name}: did not expect {absent!r} in {out!r}")
+
+    read_available(fd, 1.0)  # banner and first prompt
+
+    # Typing, cursor movement and insertion in the middle of the line.
+    step("insert in middle", b"echo ac\x1b[Db\r", "\r\nabc\r\n")
+    # Ctrl+A / Ctrl+E.
+    step("home and end", b"cho hi\x01e\x05!\r", "\r\nhi!\r\n")
+    # Ctrl+W deletes the previous word, Ctrl+U the whole line before the cursor.
+    step("kill word", b"echo keep drop\x17\r", "\r\nkeep\r\n")
+    step("kill to start", b"garbage\x15echo clean\r", "\r\nclean\r\n")
+    # Ctrl+K deletes to the end of the line.
+    step("kill to end", b"echo one two\x1b[D\x1b[D\x1b[D\x1b[D\x0b\r", "\r\none\r\n")
+    # Unknown escape sequences must not leak into the line (Ctrl+Right, PgUp).
+    step("no escape leak", b"echo x\x1b[5~\x1b[1;5C\x1b[1;5Dy\r", "\r\nyx\r\n", absent="~")
+    # Alt+B moves back a word.
+    step("alt-b", b"echo two\x1bbone-\r", "\r\none-two\r\n")
+    # UTF-8: Backspace removes a whole character.
+    step("utf8 backspace", "echo é€x\x7f\x7f!\r".encode(), "\r\né!\r\n")
+    # History: Up twice from an empty line recalls older entries from the file.
+    step("history file", b"\x1b[A" * 20 + b"\r", "\r\nold-one\r\n")
+    # Ctrl+C abandons the line; the next command still works.
+    step("ctrl-c", b"echo never\x03echo still-here\r", "\r\nstill-here\r\n", absent="\r\nnever\r\n")
+    # Tab: single match completes; shared prefix is filled in.
+    step("tab single", b"cat be\t\r", "beta.txt")
+    step("tab prefix", b"echo al\t-\r", "\r\nalpha_-\r\n")
+    # Tab with several matches opens the picker, directories first; Enter
+    # takes the highlighted one back to the prompt.
+    step("tab picker opens", b"echo alpha_\t", "alpha_file.txt")
+    step("tab picker select", b"\r", "alpha_dir/")
+    step("tab picker result", b"\r", "\r\nalpha_dir/\r\n")
+    # Esc in the picker keeps the line as it was.
+    step("tab picker cancel", b"echo alpha_\t\x1b", "alpha_")
+    step("tab picker cancel result", b"x\r", "\r\nalpha_x\r\n")
+    # Tab on the first word completes builtins.
+    step("tab command", b"unal\t x\r", "fsh: unalias: x: not found")
+    # Ctrl+D on a non-empty line deletes forward instead of exiting.
+    step("ctrl-d delete", b"echo abX\x1b[D\x04\r", "\r\nab\r\n")
+    # A long line wraps and still runs as one command.
+    long_arg = "w" * 300
+    step("long line", f"echo {long_arg}\r".encode(), "\r\n" + long_arg + "\r\n")
+
+    # Ctrl+D on an empty line exits.
+    os.write(fd, b"\x04")
+    time.sleep(0.3)
+    _, status = os.waitpid(pid, os.WNOHANG)
+    if not os.WIFEXITED(status):
+        failures.append("ctrl-d on an empty line did not exit the shell")
+
+    with open(os.path.join(home, ".fsh_history")) as f:
+        history = f.read().splitlines()
+    if not history or not history[-1].endswith("|echo " + long_arg):
+        failures.append(f"history file does not end with the last command: {history[-3:]!r}")
+    if any(line.endswith("|echo never") for line in history):
+        failures.append("a line cancelled with Ctrl+C was saved to history")
+
+    for f in failures:
+        print("FAIL", f)
+    print(f"interactive checks: {'all passed' if not failures else str(len(failures)) + ' failed'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

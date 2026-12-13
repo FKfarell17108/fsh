@@ -1,0 +1,16 @@
+# Build output
+target/
+node_modules/
+dist/
+out/
+build/
+compile_commands.json
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

@@ -1,0 +1,198 @@
+//! FSH (FK Shell), Rust edition. Port of fsh-typescript.
+
+mod activity;
+mod activity_view;
+mod aliases;
+mod bookmarks;
+mod browser;
+mod builtins;
+mod completion;
+mod env_sync;
+mod exec_cache;
+mod executor;
+mod file_ops;
+mod file_ops_log;
+mod fshrc;
+mod git_status;
+mod helps;
+mod highlight;
+mod history;
+mod history_manager;
+mod keys;
+mod line_editor;
+mod neofetch;
+mod parser;
+mod picker;
+mod preview;
+mod prompt;
+mod search;
+mod shell;
+mod sort;
+mod term;
+mod trash;
+mod trash_view;
+mod tui;
+mod util;
+
+use line_editor::{Hotkey, ReadResult};
+use picker::PickerResult;
+use shell::Shell;
+use std::io::{BufRead, Write};
+
+/// Expands aliases, parses and runs one line of input.
+fn run_line(line: &str, sh: &mut Shell) {
+    let expanded = aliases::expand(line, &sh.aliases);
+    if let Some(stmt) = parser::parse_input(&expanded) {
+        executor::execute(&stmt, sh);
+    }
+    let _ = std::io::stdout().flush();
+}
+
+/// Trims the input and removes colour escape codes, like the TS prompt does.
+fn clean_input(input: &str) -> String {
+    term::strip_ansi(input.trim())
+}
+
+/// Opens the history manager and returns the command to put on the prompt.
+fn open_history_manager(sh: &mut Shell) -> String {
+    if sh.history.is_empty() {
+        println!("{}", term::gray("  (no command history yet)"));
+        return String::new();
+    }
+    let picked = history_manager::show(&mut sh.history);
+    history::save(&sh.history);
+    picked.unwrap_or_default()
+}
+
+/// Shows the view a hotkey asked for. Returns the text for the next prompt.
+fn handle_hotkey(hotkey: Hotkey, line: String, sh: &mut Shell) -> String {
+    match hotkey {
+        Hotkey::Bookmarks => {
+            if let Some(dir) = bookmarks::show_picker() {
+                builtins::change_dir(&dir);
+            }
+            line
+        }
+        Hotkey::Activity => activity_view::show().unwrap_or(line),
+        Hotkey::Search => match search::show(&sh.history, &sh.aliases) {
+            search::Outcome::Line(text) => text,
+            search::Outcome::Cancelled => line,
+        },
+        Hotkey::HistoryManager => open_history_manager(sh),
+        Hotkey::Complete { candidates, partial } => match picker::show(&candidates) {
+            PickerResult::Selected(chosen) => {
+                format!("{}{}", &line[..line.len() - partial.len()], chosen)
+            }
+            PickerResult::Cancelled => line,
+            PickerResult::History => open_history_manager(sh),
+        },
+    }
+}
+
+fn interactive_loop(sh: &mut Shell) {
+    let mut prefill = String::new();
+
+    loop {
+        executor::reap_background(sh);
+        exec_cache::refresh_if_stale();
+
+        let prompt = prompt::build(sh.last_exit);
+        let result = line_editor::read_line(&prompt, sh, &prefill);
+        prefill.clear();
+
+        match result {
+            ReadResult::Eof => break,
+            ReadResult::Interrupted => {
+                sh.last_exit = 0;
+            }
+            ReadResult::Hotkey(hotkey, line) => {
+                prefill = handle_hotkey(hotkey, line, sh);
+            }
+            ReadResult::Line(input) => {
+                let line = clean_input(&input);
+                if line.is_empty() {
+                    continue;
+                }
+                history::push(&mut sh.history, &line);
+                history::save(&sh.history);
+                activity::log_event("command", &line, "");
+                run_line(&line, sh);
+                if let Some(text) = sh.pending_prefill.take() {
+                    prefill = text;
+                }
+            }
+        }
+    }
+}
+
+/// Runs commands from stdin when it is not a terminal (a pipe or a file).
+fn batch_loop(sh: &mut Shell) {
+    let stdin = std::io::stdin();
+    let mut input = String::new();
+    loop {
+        input.clear();
+        match stdin.lock().read_line(&mut input) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = clean_input(&input);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        run_line(&line, sh);
+    }
+}
+
+fn main() {
+    // A login-shell flag is accepted and ignored, so `fsh -l -c "cmd"` works.
+    let args: Vec<String> = std::env::args()
+        .enumerate()
+        .filter(|(i, a)| *i == 0 || (a != "-l" && a != "--login"))
+        .map(|(_, a)| a)
+        .collect();
+    if args.get(1).map(|a| a.as_str()) == Some("--version") {
+        println!("fsh v{} (rust)", builtins::VERSION);
+        return;
+    }
+
+    let from_other_shell = env_sync::started_from_other_shell();
+    term::install_signals();
+
+    let mut sh = Shell::new();
+    env_sync::sync_from_login_shell(false);
+    fshrc::load(&mut sh);
+
+    // `fsh -c "command"` runs one command line and exits.
+    if args.get(1).map(|a| a.as_str()) == Some("-c") {
+        std::env::set_var("FSH_IN_SHELL", "true");
+        if let Some(command) = args.get(2) {
+            let line = clean_input(command);
+            if !line.is_empty() {
+                run_line(&line, &mut sh);
+            }
+        }
+        std::process::exit(sh.last_exit);
+    }
+
+    let interactive = term::is_tty(libc::STDIN_FILENO) && term::is_tty(libc::STDOUT_FILENO);
+
+    if interactive {
+        sh.history = history::load();
+        exec_cache::refresh_if_stale();
+        if from_other_shell {
+            builtins::print_banner(&mut std::io::stdout());
+        } else if neofetch::is_enabled() {
+            neofetch::print(&mut std::io::stdout());
+        }
+    }
+
+    std::env::set_var("FSH_IN_SHELL", "true");
+
+    if interactive {
+        interactive_loop(&mut sh);
+    } else {
+        batch_loop(&mut sh);
+    }
+
+    std::process::exit(sh.last_exit);
+}

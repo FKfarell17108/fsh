@@ -1,0 +1,23 @@
+{
+  "name": "fsh",
+  "version": "2.2.1",
+  "description": "FSH (FK Shell) - A custom Unix shell built with TypeScript and Node.js for the FK Universe ecosystem.",
+  "main": "index.js",
+  "scripts": {
+    "dev": "ts-node src/main.ts",
+    "build": "tsc",
+    "start": "node dist/main.js"
+  },
+  "keywords": [],
+  "author": "Farell Kurniawan",
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "dependencies": {
+    "chalk": "^5.6.2",
+    "node-pty": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.2",
+    "typescript": "^5.9.3"
+  }
+}

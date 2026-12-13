@@ -1,0 +1,404 @@
+//! Interactive line editor.
+//!
+//! The TypeScript version gets its editing keys from Node's readline; this is
+//! a native replacement with the same keys: arrows, Home/End, Delete,
+//! Ctrl+A/E/F, Ctrl+U/K/W, Ctrl+L, Ctrl+P/N, Alt+B/F/D, Ctrl+Left/Right,
+//! history with Up/Down, and Tab completion. Input is UTF-8 aware, long lines
+//! wrap, and the line is syntax-coloured as it is typed.
+//!
+//! Keys that open a full-screen view (Ctrl+B bookmarks, Ctrl+H activity,
+//! Tab pickers) end the read with `ReadResult::Hotkey`; the caller shows the
+//! view and starts a new read with whatever text should be on the line.
+
+use crate::completion;
+use crate::highlight;
+use crate::keys::{read_key, Key};
+use crate::shell::Shell;
+use crate::term::{self, RawMode, WINCH};
+use std::io::Write;
+use std::sync::atomic::Ordering;
+use unicode_width::UnicodeWidthChar;
+
+pub enum Hotkey {
+    Bookmarks,
+    Activity,
+    Search,
+    /// Tab on an empty line.
+    HistoryManager,
+    /// Tab with more than one completion.
+    Complete { candidates: Vec<String>, partial: String },
+}
+
+pub enum ReadResult {
+    Line(String),
+    Eof,
+    Interrupted,
+    /// A view was requested; the string is the text currently on the line.
+    Hotkey(Hotkey, String),
+}
+
+fn char_width(c: char) -> usize {
+    UnicodeWidthChar::width(c).unwrap_or(0)
+}
+
+/// Screen position tracker that wraps the way a terminal does.
+struct Layout {
+    cols: usize,
+    row: usize,
+    col: usize,
+}
+
+impl Layout {
+    fn advance(&mut self, width: usize) {
+        if width == 0 {
+            return;
+        }
+        if self.col + width > self.cols {
+            self.row += 1;
+            self.col = 0;
+        }
+        self.col += width;
+    }
+
+    /// Position with a full row rolled over to the start of the next one.
+    fn position(&self) -> (usize, usize) {
+        if self.col >= self.cols {
+            (self.row + 1, 0)
+        } else {
+            (self.row, self.col)
+        }
+    }
+}
+
+struct Editor<'a> {
+    prompt: &'a str,
+    sh: &'a Shell,
+    buf: Vec<char>,
+    pos: usize,
+    /// Row of the cursor, relative to the first prompt row, after the last draw.
+    cursor_row: usize,
+    hist_index: Option<usize>,
+    saved: Vec<char>,
+}
+
+impl<'a> Editor<'a> {
+    fn refresh(&mut self) {
+        let (cols, _) = term::size();
+        let cols = cols.max(1);
+        let mut out = String::new();
+
+        if self.cursor_row > 0 {
+            out.push_str(&format!("\x1b[{}A", self.cursor_row));
+        }
+        out.push_str("\r\x1b[J");
+        out.push_str(self.prompt);
+
+        let mut layout = Layout { cols, row: 0, col: 0 };
+        for c in term::strip_ansi(self.prompt).chars() {
+            layout.advance(char_width(c));
+        }
+
+        let mut cursor = layout.position();
+        for (i, &c) in self.buf.iter().enumerate() {
+            if i == self.pos {
+                cursor = layout.position();
+            }
+            layout.advance(char_width(c));
+        }
+        out.push_str(&highlight::highlight(&self.line(), self.sh));
+        if layout.col >= cols {
+            // The row is exactly full: move to the next one explicitly so the
+            // terminal and our bookkeeping agree on where the cursor is.
+            out.push_str("\r\n");
+        }
+        let end = layout.position();
+        if self.pos >= self.buf.len() {
+            cursor = end;
+        }
+
+        if end.0 > cursor.0 {
+            out.push_str(&format!("\x1b[{}A", end.0 - cursor.0));
+        }
+        out.push('\r');
+        if cursor.1 > 0 {
+            out.push_str(&format!("\x1b[{}C", cursor.1));
+        }
+
+        self.cursor_row = cursor.0;
+        write_out(&out);
+    }
+
+    /// Moves below the edited line, ready for command output.
+    fn finish(&mut self) {
+        self.pos = self.buf.len();
+        self.refresh();
+        write_out("\r\n");
+    }
+
+    /// Removes the prompt and the line from the screen.
+    fn erase(&mut self) {
+        let mut out = String::new();
+        if self.cursor_row > 0 {
+            out.push_str(&format!("\x1b[{}A", self.cursor_row));
+        }
+        out.push_str("\r\x1b[J");
+        self.cursor_row = 0;
+        write_out(&out);
+    }
+
+    fn line(&self) -> String {
+        self.buf.iter().collect()
+    }
+
+    fn set_line(&mut self, s: &str) {
+        self.buf = s.chars().collect();
+        self.pos = self.buf.len();
+    }
+
+    fn word_left(&self) -> usize {
+        let mut p = self.pos;
+        while p > 0 && self.buf[p - 1].is_whitespace() {
+            p -= 1;
+        }
+        while p > 0 && !self.buf[p - 1].is_whitespace() {
+            p -= 1;
+        }
+        p
+    }
+
+    fn word_right(&self) -> usize {
+        let n = self.buf.len();
+        let mut p = self.pos;
+        while p < n && self.buf[p].is_whitespace() {
+            p += 1;
+        }
+        while p < n && !self.buf[p].is_whitespace() {
+            p += 1;
+        }
+        p
+    }
+
+    fn history_prev(&mut self) {
+        let next = match self.hist_index {
+            None => 0,
+            Some(i) => i + 1,
+        };
+        if next >= self.sh.history.len() {
+            return;
+        }
+        if self.hist_index.is_none() {
+            self.saved = self.buf.clone();
+        }
+        self.hist_index = Some(next);
+        let cmd = self.sh.history[next].cmd.clone();
+        self.set_line(&cmd);
+    }
+
+    fn history_next(&mut self) {
+        match self.hist_index {
+            None => {}
+            Some(0) => {
+                self.hist_index = None;
+                self.buf = std::mem::take(&mut self.saved);
+                self.pos = self.buf.len();
+            }
+            Some(i) => {
+                self.hist_index = Some(i - 1);
+                let cmd = self.sh.history[i - 1].cmd.clone();
+                self.set_line(&cmd);
+            }
+        }
+    }
+
+    /// Handles Tab. Returns a hotkey when a full-screen view is needed.
+    fn complete(&mut self) -> Option<Hotkey> {
+        let line = self.line();
+        if line.trim().is_empty() {
+            return Some(Hotkey::HistoryManager);
+        }
+
+        let (candidates, partial) = completion::get_candidates(&line, self.sh);
+        if candidates.is_empty() {
+            return None;
+        }
+        let head = &line[..line.len() - partial.len()];
+
+        if candidates.len() == 1 {
+            self.set_line(&format!("{}{}", head, candidates[0]));
+            return None;
+        }
+
+        let prefix = completion::common_prefix(&candidates);
+        if prefix.len() > partial.len() {
+            self.set_line(&format!("{}{}", head, prefix));
+            return None;
+        }
+
+        Some(Hotkey::Complete { candidates, partial })
+    }
+}
+
+fn write_out(s: &str) {
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(s.as_bytes());
+    let _ = stdout.flush();
+}
+
+/// Reads one line from the terminal with editing, history and completion.
+/// `initial` is text to start the line with.
+pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
+    let _raw = match RawMode::enable() {
+        Some(raw) => raw,
+        None => return ReadResult::Eof,
+    };
+
+    let mut ed = Editor {
+        prompt,
+        sh,
+        buf: initial.chars().collect(),
+        pos: initial.chars().count(),
+        cursor_row: 0,
+        hist_index: None,
+        saved: Vec::new(),
+    };
+    WINCH.store(false, Ordering::Relaxed);
+    ed.refresh();
+
+    loop {
+        let hotkey = match read_key() {
+            Key::Resize => None,
+            Key::Eof => {
+                ed.finish();
+                return ReadResult::Eof;
+            }
+            Key::Enter => {
+                ed.finish();
+                return ReadResult::Line(ed.line());
+            }
+            Key::Ctrl('c') => {
+                ed.finish();
+                return ReadResult::Interrupted;
+            }
+            Key::Ctrl('d') => {
+                if ed.buf.is_empty() {
+                    ed.finish();
+                    return ReadResult::Eof;
+                }
+                if ed.pos < ed.buf.len() {
+                    ed.buf.remove(ed.pos);
+                }
+                None
+            }
+            Key::Char(c) => {
+                ed.buf.insert(ed.pos, c);
+                ed.pos += 1;
+                None
+            }
+            Key::Backspace => {
+                if ed.pos > 0 {
+                    ed.pos -= 1;
+                    ed.buf.remove(ed.pos);
+                }
+                None
+            }
+            Key::Delete => {
+                if ed.pos < ed.buf.len() {
+                    ed.buf.remove(ed.pos);
+                }
+                None
+            }
+            Key::Left => {
+                ed.pos = ed.pos.saturating_sub(1);
+                None
+            }
+            Key::Right | Key::Ctrl('f') => {
+                ed.pos = (ed.pos + 1).min(ed.buf.len());
+                None
+            }
+            Key::Home | Key::Ctrl('a') => {
+                ed.pos = 0;
+                None
+            }
+            Key::End | Key::Ctrl('e') => {
+                ed.pos = ed.buf.len();
+                None
+            }
+            Key::WordLeft | Key::Alt('b') => {
+                ed.pos = ed.word_left();
+                None
+            }
+            Key::WordRight | Key::Alt('f') => {
+                ed.pos = ed.word_right();
+                None
+            }
+            Key::Ctrl('w') | Key::AltBackspace => {
+                let start = ed.word_left();
+                ed.buf.drain(start..ed.pos);
+                ed.pos = start;
+                None
+            }
+            Key::WordDelete | Key::Alt('d') => {
+                let end = ed.word_right();
+                ed.buf.drain(ed.pos..end);
+                None
+            }
+            Key::Ctrl('u') => {
+                ed.buf.drain(..ed.pos);
+                ed.pos = 0;
+                None
+            }
+            Key::Ctrl('k') => {
+                ed.buf.truncate(ed.pos);
+                None
+            }
+            Key::Up | Key::Ctrl('p') => {
+                ed.history_prev();
+                None
+            }
+            Key::Down | Key::Ctrl('n') => {
+                ed.history_next();
+                None
+            }
+            Key::Ctrl('l') => {
+                write_out("\x1b[H\x1b[2J");
+                ed.cursor_row = 0;
+                None
+            }
+            Key::Tab => ed.complete(),
+            Key::Ctrl('b') => Some(Hotkey::Bookmarks),
+            Key::Ctrl('h') => Some(Hotkey::Activity),
+            Key::Ctrl('r') => Some(Hotkey::Search),
+            _ => continue,
+        };
+
+        if let Some(hotkey) = hotkey {
+            ed.erase();
+            return ReadResult::Hotkey(hotkey, ed.line());
+        }
+        ed.refresh();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_wraps_at_terminal_width() {
+        let mut l = Layout { cols: 5, row: 0, col: 0 };
+        for _ in 0..5 {
+            l.advance(1);
+        }
+        assert_eq!((l.row, l.col), (0, 5));
+        assert_eq!(l.position(), (1, 0));
+        l.advance(1);
+        assert_eq!(l.position(), (1, 1));
+    }
+
+    #[test]
+    fn wide_char_does_not_split_across_rows() {
+        let mut l = Layout { cols: 5, row: 0, col: 4 };
+        l.advance(2);
+        assert_eq!(l.position(), (1, 2));
+    }
+}
