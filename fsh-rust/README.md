@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.2.0
+# FSH: Rust Edition v3.3.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 96 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 97 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -227,6 +227,15 @@ The Rust edition has every feature of the original. This is the summary; the per
 ---
 
 ## Changelog
+
+### v3.3.0 - Prompt
+
+- The prompt no longer waits for git. `git status` runs in the background and the prompt gives it 80 ms; a repository that answers later (a big one, or one on a Windows drive under `/mnt`) is shown with what was last known about it, or as `(branch ?)` when nothing is known yet, and the answer is used by the next prompt. Before, every prompt could wait up to 2 seconds.
+- Time of a slow command: after a program that ran for 2 seconds or more, the next prompt shows how long it took (`12s`, `1m 4s`, `2h 3m`). Screens of fsh itself, such as the file browser, are not timed.
+- Status of a failed command: the next prompt shows it, for example `✗ 127`, next to the red arrow. A program ended with Ctrl+C or stopped with Ctrl+Z is not reported as a failure.
+- 1 new unit test and 8 new terminal-driven checks.
+
+---
 
 ### v3.2.0 - Typing
 

@@ -44,6 +44,9 @@ pub struct Shell {
     /// Text a builtin wants placed on the next prompt (for example a command
     /// chosen in the `history` view).
     pub pending_prefill: Option<String>,
+    /// Time spent waiting for foreground programs since the last prompt.
+    /// Screens of fsh itself are not counted.
+    pub waited: std::time::Duration,
 }
 
 impl Shell {
@@ -56,6 +59,7 @@ impl Shell {
             job_control: false,
             last_bg_pid: 0,
             pending_prefill: None,
+            waited: std::time::Duration::ZERO,
         }
     }
 

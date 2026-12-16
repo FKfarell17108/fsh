@@ -783,7 +783,9 @@ fn run_job(stages: &[(Vec<String>, &Command)], background: bool, sh: &mut Shell)
     if job_control {
         term::give_terminal(pgid);
     }
+    let started = std::time::Instant::now();
     sh.last_exit = wait_foreground(job, shell_modes, false, sh);
+    sh.waited += started.elapsed();
     show_cursor();
 }
 
@@ -893,7 +895,9 @@ pub fn resume_job(sh: &mut Shell, spec: Option<&str>, foreground: bool) -> i32 {
     term::give_terminal(job.pgid);
     unsafe { libc::kill(-job.pgid, libc::SIGCONT) };
     job.state = JobState::Running;
+    let started = std::time::Instant::now();
     let code = wait_foreground(job, shell_modes, true, sh);
+    sh.waited += started.elapsed();
     show_cursor();
     code
 }

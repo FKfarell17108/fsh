@@ -108,7 +108,8 @@ fn interactive_loop(sh: &mut Shell) {
         executor::reap_background(sh);
         exec_cache::refresh_if_stale();
 
-        let prompt = prompt::build(sh.last_exit);
+        let prompt = prompt::build(sh.last_exit, sh.waited);
+        sh.waited = std::time::Duration::ZERO;
         let result = line_editor::read_line(&prompt, sh, &prefill);
         prefill.clear();
 

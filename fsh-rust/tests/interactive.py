@@ -9,6 +9,8 @@ Runs in a throwaway HOME, so the real history and config are untouched.
 import os
 import pty
 import select
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -54,6 +56,15 @@ def main():
     def step(name, keys, expect, absent=None):
         os.write(fd, keys)
         out = read_available(fd)
+        if expect not in out:
+            failures.append(f"{name}: expected {expect!r} in {out!r}")
+        if absent is not None and absent in out:
+            failures.append(f"{name}: did not expect {absent!r} in {out!r}")
+
+    def new_prompt(name, keys, expect, absent=None):
+        """Like step, but looks only at the prompt drawn after the command."""
+        os.write(fd, keys)
+        out = read_available(fd).rsplit("\r\x1b[J", 1)[-1]
         if expect not in out:
             failures.append(f"{name}: expected {expect!r} in {out!r}")
         if absent is not None and absent in out:
@@ -124,6 +135,23 @@ def main():
     step("down returns to typed", b"echo sugg-b\x1b[A\x1b[A\x1b[B\x1b[B!\r", "\r\nsugg-b!\r\n")
     # A command typed with a space in front runs but is not saved.
     step("space keeps it out of history", b" echo hidden-cmd\r", "\r\nhidden-cmd\r\n")
+    # The prompt shows the status of a failed command, and only then.
+    step("status of a failed command", b"false\r", "\u2717 1")
+    new_prompt("no status after success", b"true\r", " > ", absent="\u2717")
+    step("status of a missing command", b"no-such-cmd-zz\r", "\u2717 127")
+    # A command that took long has its time on the next prompt.
+    os.write(fd, b"sleep 2.2\r")
+    out = read_available(fd, 3.0)
+    if "2s" not in out:
+        failures.append(f"time of a slow command: expected '2s' in {out!r}")
+    new_prompt("no time after a quick command", b"true\r", " > ", absent="2s")
+    # Git: the branch and what changed are on the prompt.
+    if shutil.which("git"):
+        repo = os.path.join(home, "repo")
+        subprocess.run(["git", "init", "-q", "-b", "trunk", repo], check=True)
+        step("git branch on the prompt", b"cd repo\r", "trunk")
+        step("git change on the prompt", b"touch new-file\r", "\u2026")
+        new_prompt("leaving the repository", b"cd ..\r", " > ", absent="trunk")
     # A command another shell added to the history file must survive.
     with open(os.path.join(home, ".fsh_history"), "a") as f:
         f.write("5|echo from-another-shell\n")
