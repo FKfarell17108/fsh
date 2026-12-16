@@ -14,6 +14,7 @@ mod file_ops;
 mod file_ops_log;
 mod fshrc;
 mod git_status;
+mod glob;
 mod helps;
 mod highlight;
 mod history;
@@ -42,8 +43,13 @@ use std::io::{BufRead, Write};
 /// Expands aliases, parses and runs one line of input.
 fn run_line(line: &str, sh: &mut Shell) {
     let expanded = aliases::expand(line, &sh.aliases);
-    if let Some(stmt) = parser::parse_input(&expanded) {
-        executor::execute(&stmt, sh);
+    match parser::parse(&expanded) {
+        Ok(Some(stmt)) => executor::execute(&stmt, sh),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("fsh: {}", message);
+            sh.last_exit = 2;
+        }
     }
     let _ = std::io::stdout().flush();
 }
@@ -55,12 +61,18 @@ fn clean_input(input: &str) -> String {
 
 /// Opens the history manager and returns the command to put on the prompt.
 fn open_history_manager(sh: &mut Shell) -> String {
+    // Read the file again first: other shells may have added to it.
+    sh.history = history::load();
     if sh.history.is_empty() {
         println!("{}", term::gray("  (no command history yet)"));
         return String::new();
     }
+    let before = sh.history.clone();
     let picked = history_manager::show(&mut sh.history);
-    history::save(&sh.history);
+    // Only a deletion needs the file written again.
+    if sh.history != before {
+        history::save(&sh.history);
+    }
     picked.unwrap_or_default()
 }
 
@@ -114,7 +126,7 @@ fn interactive_loop(sh: &mut Shell) {
                     continue;
                 }
                 history::push(&mut sh.history, &line);
-                history::save(&sh.history);
+                history::append(&sh.history[0]);
                 activity::log_event("command", &line, "");
                 run_line(&line, sh);
                 if let Some(text) = sh.pending_prefill.take() {
@@ -177,7 +189,8 @@ fn main() {
     let interactive = term::is_tty(libc::STDIN_FILENO) && term::is_tty(libc::STDOUT_FILENO);
 
     if interactive {
-        sh.history = history::load();
+        sh.job_control = term::init_job_control();
+        sh.history = history::load_and_compact();
         exec_cache::refresh_if_stale();
         if from_other_shell {
             builtins::print_banner(&mut std::io::stdout());

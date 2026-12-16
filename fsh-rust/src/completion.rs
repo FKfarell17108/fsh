@@ -8,42 +8,186 @@ use std::path::PathBuf;
 const BUILTINS: &[&str] = &[
     "exit", "echo", "type", "pwd", "cd", "ls", "dir", "alias", "unalias", "clear", "history",
     "trash", "fsh", "fshrc", "neofetch", "bookmarks", "search", "helps", "source",
+    "export", "unset", "jobs", "fg", "bg",
 ];
 
-/// Returns the candidates for the word being completed, and that word.
-pub fn get_candidates(line: &str, sh: &Shell) -> (Vec<String>, String) {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    let ends_with_space = line.ends_with(' ');
-    let is_first_word = tokens.is_empty() || (tokens.len() == 1 && !ends_with_space);
+/// What Tab completion needs to know about the end of the line.
+struct Context {
+    /// Name of the command the last word belongs to, once it is complete.
+    command: Option<String>,
+    /// True when the last word is where a command name goes.
+    is_command: bool,
+    /// The last word as typed, quotes and backslashes included.
+    raw: String,
+    /// The last word with quotes and backslashes removed.
+    partial: String,
+}
 
-    if is_first_word {
-        let partial = tokens.first().copied().unwrap_or("").to_string();
-        return (command_candidates(&partial, sh), partial);
+/// Walks the line the way the parser does, far enough to find the word being
+/// completed and the command it belongs to.
+fn context(line: &str) -> Context {
+    // Words of the current command that are complete.
+    let mut words = 0;
+    let mut command: Option<String> = None;
+    let mut in_word = false;
+    let mut raw_start = line.len();
+    let mut text = String::new();
+    // True when the word in progress is the target of a redirect.
+    let mut is_target = false;
+    let mut after_redirect = false;
+    let mut prev = ' ';
+
+    let mut chars = line.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        let ends_word = matches!(c, ' ' | '\t' | '|' | ';' | '&' | '<' | '>');
+        if ends_word && in_word {
+            in_word = false;
+            if !is_target {
+                if words == 0 {
+                    command = Some(text.clone());
+                }
+                words += 1;
+            }
+        }
+        match c {
+            ' ' | '\t' => {}
+            '|' | ';' => {
+                words = 0;
+                command = None;
+                after_redirect = false;
+            }
+            '&' => {
+                // `>&2` and `&>file` are redirects, not the end of a command.
+                let redirect = prev == '>' || chars.peek().map(|&(_, next)| next) == Some('>');
+                if !redirect {
+                    words = 0;
+                    command = None;
+                    after_redirect = false;
+                }
+            }
+            '<' | '>' => after_redirect = true,
+            _ => {
+                if !in_word {
+                    in_word = true;
+                    raw_start = index;
+                    text.clear();
+                    is_target = after_redirect;
+                    after_redirect = false;
+                }
+                match c {
+                    '\\' => {
+                        if let Some((_, next)) = chars.next() {
+                            text.push(next);
+                        }
+                    }
+                    '\'' => {
+                        for (_, next) in chars.by_ref() {
+                            if next == '\'' {
+                                break;
+                            }
+                            text.push(next);
+                        }
+                    }
+                    '"' => {
+                        while let Some((_, next)) = chars.next() {
+                            if next == '"' {
+                                break;
+                            }
+                            let escaped = chars.peek().map(|&(_, e)| e);
+                            if next == '\\' && matches!(escaped, Some('$' | '`' | '"' | '\\')) {
+                                text.push(escaped.unwrap_or('\\'));
+                                chars.next();
+                            } else {
+                                text.push(next);
+                            }
+                        }
+                    }
+                    _ => text.push(c),
+                }
+            }
+        }
+        prev = c;
     }
 
-    let partial = if ends_with_space {
-        String::new()
+    if in_word {
+        Context {
+            command,
+            is_command: words == 0 && !is_target,
+            raw: line[raw_start..].to_string(),
+            partial: text,
+        }
     } else {
-        tokens[tokens.len() - 1].to_string()
-    };
+        Context {
+            command,
+            is_command: words == 0 && !after_redirect,
+            raw: String::new(),
+            partial: String::new(),
+        }
+    }
+}
 
-    let fixed: Option<&[&str]> = match tokens[0] {
-        "fshrc" => Some(&["init", "reload", "path", "version"]),
-        "neofetch" => Some(&["on", "off", "preview"]),
-        "fsh" => Some(&[]),
-        "source" => Some(&["~/.fshrc"]),
+/// Writes a file name the way it has to be typed: with a backslash before
+/// every character the shell would otherwise act on. A leading `~/` stays.
+fn escape(path: &str) -> String {
+    let (head, rest) = match path.strip_prefix("~/") {
+        Some(rest) => ("~/", rest),
+        None => ("", path),
+    };
+    let mut out = String::from(head);
+    for c in rest.chars() {
+        let special = matches!(
+            c,
+            ' ' | '\t' | '\'' | '"' | '\\' | '$' | '`' | '|' | '&' | ';' | '<' | '>' | '(' | ')'
+                | '*' | '?' | '[' | '#'
+        );
+        if special {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Returns the candidates for the word being completed, and that word as it
+/// was typed. Each candidate replaces the whole word.
+///
+/// Differences from the TypeScript version, all deliberate:
+/// - The first word after `|`, `&&`, `||`, `;` and `&` completes as a command.
+///   TS only treats the first word of the line that way.
+/// - File names are completed with spaces and other special characters
+///   escaped, and a word typed with quotes or backslashes is understood.
+/// - A first word with a `/` in it (`./scr`) completes as a path.
+pub fn get_candidates(line: &str, sh: &Shell) -> (Vec<String>, String) {
+    let ctx = context(line);
+
+    if ctx.is_command && !ctx.partial.contains('/') {
+        // Nothing typed yet would list every program on PATH.
+        let candidates = if ctx.partial.is_empty() && !line.trim().is_empty() {
+            Vec::new()
+        } else {
+            command_candidates(&ctx.partial, sh)
+        };
+        return (candidates, ctx.raw);
+    }
+
+    let fixed: Option<&[&str]> = match ctx.command.as_deref() {
+        Some("fshrc") => Some(&["init", "reload", "path", "version"]),
+        Some("neofetch") => Some(&["on", "off", "preview"]),
+        Some("fsh") => Some(&[]),
+        Some("source") => Some(&["~/.fshrc"]),
         _ => None,
     };
     if let Some(options) = fixed {
         let candidates = options
             .iter()
-            .filter(|s| s.starts_with(&partial))
+            .filter(|s| s.starts_with(&ctx.partial))
             .map(|s| s.to_string())
             .collect();
-        return (candidates, partial);
+        return (candidates, ctx.raw);
     }
 
-    (file_candidates(&partial), partial)
+    let candidates = file_candidates(&ctx.partial).iter().map(|c| escape(c)).collect();
+    (candidates, ctx.raw)
 }
 
 fn command_candidates(partial: &str, sh: &Shell) -> Vec<String> {
@@ -145,9 +289,7 @@ fn file_candidates(partial: &str) -> Vec<String> {
                 continue;
             }
             // Follows symlinks, so a link to a directory completes with "/".
-            let is_dir = std::fs::metadata(entry.path())
-                .map(|m| m.is_dir())
-                .unwrap_or(false);
+            let is_dir = crate::preview::entry_is_dir(&entry);
             found.push((name, is_dir));
         }
     }
@@ -177,6 +319,11 @@ pub fn common_prefix(strs: &[String]) -> String {
             break;
         }
     }
+    // Never stop between a backslash and the character it escapes.
+    let backslashes = prefix.iter().rev().take_while(|&&c| c == '\\').count();
+    if backslashes % 2 == 1 {
+        prefix.pop();
+    }
     prefix.into_iter().collect()
 }
 
@@ -199,5 +346,43 @@ mod tests {
         assert_eq!(p, "re");
         let (c, _) = get_candidates("source ", &sh);
         assert_eq!(c, vec!["~/.fshrc".to_string()]);
+    }
+
+    #[test]
+    fn finds_the_word_and_its_command() {
+        let c = context("git sta");
+        assert_eq!((c.command.as_deref(), c.is_command, c.raw.as_str()), (Some("git"), false, "sta"));
+        let c = context("ls | gr");
+        assert_eq!((c.command.as_deref(), c.is_command, c.partial.as_str()), (None, true, "gr"));
+        assert!(context("cd x && ").is_command);
+        assert!(context("a; b & ").is_command);
+        assert!(!context("echo x > ").is_command);
+        assert!(!context("echo x 2>&1 ").is_command);
+        assert!(!context("make &> lo").is_command);
+        assert!(!context("echo 'a; b' ").is_command);
+        assert_eq!(context("fshrc ").command.as_deref(), Some("fshrc"));
+    }
+
+    #[test]
+    fn reads_quoted_and_escaped_words() {
+        let c = context(r"cat My\ Fi");
+        assert_eq!((c.raw.as_str(), c.partial.as_str()), (r"My\ Fi", "My Fi"));
+        let c = context("cat \"My Fi");
+        assert_eq!((c.raw.as_str(), c.partial.as_str()), ("\"My Fi", "My Fi"));
+        let c = context("cat 'a b'/c");
+        assert_eq!((c.raw.as_str(), c.partial.as_str()), ("'a b'/c", "a b/c"));
+    }
+
+    #[test]
+    fn escapes_special_characters() {
+        assert_eq!(escape("My File (1).txt"), r"My\ File\ \(1\).txt");
+        assert_eq!(escape("~/a b/"), r"~/a\ b/");
+        assert_eq!(escape("plain-name_1.rs"), "plain-name_1.rs");
+    }
+
+    #[test]
+    fn prefix_does_not_end_inside_an_escape() {
+        let v = vec![r"a\ b".to_string(), r"a\$c".to_string()];
+        assert_eq!(common_prefix(&v), "a");
     }
 }

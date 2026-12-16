@@ -29,6 +29,8 @@ pub enum Key {
     /// Ctrl or Alt with Delete.
     WordDelete,
     Esc,
+    /// The terminal is about to send pasted text; `read_paste` collects it.
+    Paste,
     /// The terminal was resized.
     Resize,
     /// Input was closed.
@@ -111,6 +113,7 @@ fn read_csi() -> Key {
             "3;5" | "3;3" => Key::WordDelete,
             "5" => Key::PageUp,
             "6" => Key::PageDown,
+            "200" => Key::Paste,
             _ => Key::Unknown,
         },
         _ => Key::Unknown,
@@ -161,6 +164,32 @@ fn read_utf8(first: u8) -> Key {
         Some(c) => Key::Char(c),
         None => Key::Unknown,
     }
+}
+
+/// Reads pasted text up to the marker the terminal sends after it. Call this
+/// right after `Key::Paste`.
+pub fn read_paste() -> String {
+    const END: &[u8] = b"\x1b[201~";
+    // Far more than anyone pastes on a command line.
+    const LIMIT: usize = 1 << 20;
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        match read_byte(1000) {
+            Rd::Byte(b) => {
+                bytes.push(b);
+                if bytes.ends_with(END) {
+                    bytes.truncate(bytes.len() - END.len());
+                    break;
+                }
+                if bytes.len() > LIMIT {
+                    break;
+                }
+            }
+            Rd::Interrupted => continue,
+            Rd::Timeout | Rd::Eof => break,
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Blocks until a key is pressed, the terminal is resized or input closes.

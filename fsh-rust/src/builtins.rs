@@ -17,6 +17,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILTIN_NAMES: &[&str] = &[
     "exit", "echo", "type", "pwd", "cd", "ls", "dir", "alias", "unalias", "clear", "cls",
     "history", "fshrc", "trash", "neofetch", "bookmarks", "search", "helps", "source", "fsh",
+    "export", "unset", "jobs", "fg", "bg",
 ];
 
 /// True when `name` is handled inside the shell process.
@@ -25,8 +26,15 @@ pub fn is_builtin(name: &str) -> bool {
         name,
         "exit" | "echo" | "type" | "pwd" | "cd" | "alias" | "unalias" | "clear" | "cls"
             | "source" | "fshrc" | "fsh" | "bookmarks" | "history" | "trash" | "neofetch"
-            | "search" | "helps"
+            | "search" | "helps" | "export" | "unset" | "jobs" | "fg" | "bg"
     )
+}
+
+/// Builtins that only print text, and so can be a stage of a pipeline
+/// (`alias | grep x`). `echo` is left out: in a pipeline it is the system
+/// program, which knows `-n` and `-e`.
+pub fn prints_text(name: &str) -> bool {
+    matches!(name, "pwd" | "type" | "alias" | "export" | "jobs" | "neofetch" | "fsh")
 }
 
 /// True when `argv` should run inside the shell. `ls` and `dir` open the file
@@ -40,6 +48,8 @@ pub fn handles(argv: &[String], stdout_redirected: bool) -> bool {
                 && term::is_tty(libc::STDIN_FILENO)
                 && term::is_tty(libc::STDOUT_FILENO)
         }
+        // The system `kill` does not know the shell's jobs.
+        "kill" => argv[1..].iter().any(|a| a.starts_with('%')),
         name => is_builtin(name),
     }
 }
@@ -58,10 +68,17 @@ fn has_terminal(name: &str) -> bool {
 pub fn run(name: &str, args: &[String], sh: &mut Shell, out: &mut dyn Write) -> i32 {
     match name {
         "exit" => {
-            let code = args
-                .first()
-                .and_then(|a| a.parse::<i32>().ok())
-                .unwrap_or(0);
+            // Without an argument the status of the last command is kept.
+            let code = match args.first() {
+                None => sh.last_exit,
+                Some(arg) => match arg.parse::<i32>() {
+                    Ok(code) => code & 0xff,
+                    Err(_) => {
+                        eprintln!("fsh: exit: {}: numeric argument required", arg);
+                        2
+                    }
+                },
+            };
             let _ = out.flush();
             std::process::exit(code);
         }
@@ -79,7 +96,18 @@ pub fn run(name: &str, args: &[String], sh: &mut Shell, out: &mut dyn Write) -> 
                 1
             }
         },
-        "cd" => cd(args),
+        "cd" => cd(args, out),
+        "export" => export(args, out),
+        "unset" => {
+            for name in args {
+                std::env::remove_var(name);
+            }
+            0
+        }
+        "jobs" => crate::executor::list_jobs(sh, out),
+        "fg" => crate::executor::resume_job(sh, args.first().map(|a| a.as_str()), true),
+        "bg" => crate::executor::resume_job(sh, args.first().map(|a| a.as_str()), false),
+        "kill" => crate::executor::kill_jobs(args, sh),
         "type" => type_of(args, sh, out),
         "alias" => alias(args, sh, out),
         "unalias" => unalias(args, sh, out),
@@ -165,7 +193,62 @@ pub fn print_banner(out: &mut dyn Write) {
     );
 }
 
-fn cd(args: &[String]) -> i32 {
+fn is_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// `export NAME=value ...` sets variables; without arguments it lists them.
+/// Every variable of this shell is already exported, so `export NAME` on its
+/// own has nothing left to do.
+fn export(args: &[String], out: &mut dyn Write) -> i32 {
+    if args.is_empty() || args[0] == "-p" {
+        let mut vars: Vec<(String, String)> = std::env::vars().collect();
+        vars.sort();
+        for (name, value) in vars {
+            let mut quoted = String::new();
+            for c in value.chars() {
+                if matches!(c, '"' | '\\' | '$' | '`') {
+                    quoted.push('\\');
+                }
+                quoted.push(c);
+            }
+            let _ = writeln!(out, "export {}=\"{}\"", name, quoted);
+        }
+        return 0;
+    }
+
+    let mut code = 0;
+    for arg in args {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        if !is_var_name(name) {
+            eprintln!("fsh: export: `{}': not a valid identifier", arg);
+            code = 1;
+        } else if let Some(value) = value {
+            std::env::set_var(name, value);
+        }
+    }
+    code
+}
+
+fn cd(args: &[String], out: &mut dyn Write) -> i32 {
+    // `cd -` goes back to the previous directory and says where that is.
+    if args.first().map(|a| a.as_str()) == Some("-") {
+        let Ok(previous) = std::env::var("OLDPWD") else {
+            eprintln!("cd: OLDPWD not set");
+            return 1;
+        };
+        let code = change_dir(&previous);
+        if code == 0 {
+            let _ = writeln!(out, "{}", previous);
+        }
+        return code;
+    }
+
     let home = home_dir();
     let mut target = match args.first() {
         Some(t) if t != "~" => t.clone(),
@@ -193,8 +276,9 @@ pub fn change_dir(target: &str) -> i32 {
             }
             0
         }
-        Err(_) => {
-            eprintln!("cd: {}: No such file or directory", target);
+        Err(e) => {
+            // The real reason: missing, not a directory, or no permission.
+            eprintln!("cd: {}: {}", target, crate::util::io_error_text(&e));
             1
         }
     }

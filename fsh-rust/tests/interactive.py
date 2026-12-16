@@ -39,6 +39,7 @@ def main():
     os.mkdir(os.path.join(home, "alpha_dir"))
     open(os.path.join(home, "alpha_file.txt"), "w").close()
     open(os.path.join(home, "beta.txt"), "w").close()
+    open(os.path.join(home, "sp ace (1).txt"), "w").close()
 
     env = dict(os.environ, HOME=home, SHELL="/bin/sh", TERM="xterm-256color")
     env.pop("NO_COLOR", None)
@@ -94,6 +95,23 @@ def main():
     step("tab command", b"unal\t x\r", "fsh: unalias: x: not found")
     # Ctrl+D on a non-empty line deletes forward instead of exiting.
     step("ctrl-d delete", b"echo abX\x1b[D\x04\r", "\r\nab\r\n")
+    # Tab escapes spaces and other special characters in a file name.
+    step("tab escapes", b"echo sp\t\r", "\r\nsp ace (1).txt\r\n")
+    # A word typed with a backslash or a quote is completed too.
+    step("tab escaped word", b"echo sp\\ a\t\r", "\r\nsp ace (1).txt\r\n")
+    step("tab quoted word", b'echo "sp a\t\r', "\r\nsp ace (1).txt\r\n")
+    # After an operator the word is a command name again.
+    step("tab after operator", b"true && unal\t zz\r", "fsh: unalias: zz: not found")
+    # An alias works after an operator, not only as the first word.
+    step("alias after operator", b"alias hey='echo HEY'\rtrue && hey you\r", "HEY you\r\n")
+    # Pasted lines are put on the prompt and run only on Enter.
+    step("paste waits", b"\x1b[200~echo p1\necho p2\n\x1b[201~", "p2", absent="\np1\r\n")
+    step("paste runs on enter", b"\r", "\r\np1\r\np2\r\n")
+    # A line that cannot be parsed is reported, and nothing runs.
+    step("syntax error", b"echo ok; echo 'open\r", "fsh: syntax error: missing closing '", absent="\r\nok\r\n")
+    # A command another shell added to the history file must survive.
+    with open(os.path.join(home, ".fsh_history"), "a") as f:
+        f.write("5|echo from-another-shell\n")
     # A long line wraps and still runs as one command.
     long_arg = "w" * 300
     step("long line", f"echo {long_arg}\r".encode(), "\r\n" + long_arg + "\r\n")
@@ -109,6 +127,8 @@ def main():
         history = f.read().splitlines()
     if not history or not history[-1].endswith("|echo " + long_arg):
         failures.append(f"history file does not end with the last command: {history[-3:]!r}")
+    if not any(line.endswith("|echo from-another-shell") for line in history):
+        failures.append("a command added by another shell was lost from the history file")
     if any(line.endswith("|echo never") for line in history):
         failures.append("a line cancelled with Ctrl+C was saved to history")
 

@@ -15,7 +15,8 @@ use crate::util::{self, fmt_size, homify, local_date_hm};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const IMAGE_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tiff", "tif"];
 pub const VIDEO_EXTS: [&str; 8] = ["mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "m4v"];
@@ -27,6 +28,11 @@ pub const OVERLAY_LINES: usize = 12;
 
 const MAX_TEXT_BYTES: u64 = 10 * 1024 * 1024;
 const DIR_SIZE_BUDGET: usize = 20_000;
+/// Longest the size of a folder may take to add up. The cursor waits for it,
+/// and a slow disk (a Windows drive under `/mnt`) can take seconds otherwise.
+const DIR_SIZE_TIME: Duration = Duration::from_millis(60);
+/// Longest the listing of a previewed folder may take, for the same reason.
+const DIR_LIST_TIME: Duration = Duration::from_millis(120);
 const TAB_WIDTH: usize = 4;
 
 pub fn is_image_ext(ext: &str) -> bool {
@@ -238,6 +244,8 @@ pub struct DirMeta {
     dirs: usize,
     files: usize,
     size: String,
+    /// The listing was cut short, so the counts are lower bounds.
+    partial: bool,
 }
 
 pub enum Content {
@@ -276,9 +284,21 @@ fn clean_line(line: &str) -> String {
     out
 }
 
+/// Limits for adding up the size of a folder.
+struct SizeWalk {
+    /// Entries that may still be looked at.
+    budget: usize,
+    deadline: Instant,
+    /// Device of the folder being measured. Folders on another device (a
+    /// mounted drive, `/proc`) are not entered, like `du -x`.
+    dev: u64,
+    /// Set when the walk stopped early, so the total is a lower bound.
+    cut: bool,
+}
+
 /// Total size of the files below `dir`, at most three levels down. Stops
-/// early, leaving `budget` at zero, in a very large tree.
-fn dir_size(dir: &str, depth: usize, budget: &mut usize) -> u64 {
+/// early, setting `walk.cut`, in a very large or very slow tree.
+fn dir_size(dir: &str, depth: usize, walk: &mut SizeWalk) -> u64 {
     if depth > 3 {
         return 0;
     }
@@ -287,15 +307,18 @@ fn dir_size(dir: &str, depth: usize, budget: &mut usize) -> u64 {
         return 0;
     };
     for entry in read.flatten() {
-        if *budget == 0 {
+        if walk.budget == 0 || Instant::now() >= walk.deadline {
+            walk.cut = true;
             break;
         }
-        *budget -= 1;
+        walk.budget -= 1;
         let Ok(meta) = entry.metadata() else {
             continue;
         };
         if meta.is_dir() {
-            total += dir_size(&entry.path().to_string_lossy(), depth + 1, budget);
+            if meta.dev() == walk.dev {
+                total += dir_size(&entry.path().to_string_lossy(), depth + 1, walk);
+            }
         } else {
             total += meta.len();
         }
@@ -303,20 +326,41 @@ fn dir_size(dir: &str, depth: usize, budget: &mut usize) -> u64 {
     total
 }
 
+/// Whether a listed entry is a directory. The type comes with the listing,
+/// so only a link costs a second look (to see what it points at); asking the
+/// disk about every entry makes a big folder on a slow drive take seconds.
+pub fn entry_is_dir(e: &std::fs::DirEntry) -> bool {
+    match e.file_type() {
+        Ok(kind) if kind.is_symlink() => std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false),
+        Ok(kind) => kind.is_dir(),
+        Err(_) => false,
+    }
+}
+
+/// Entries of a directory, directories first, each group by name. With a
+/// deadline the listing may stop early; the flag says whether it did.
+fn read_entries(dir: &str, deadline: Option<Instant>) -> (Vec<Entry>, bool) {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut cut = false;
+    if let Ok(read) = std::fs::read_dir(dir) {
+        for e in read.flatten() {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                cut = true;
+                break;
+            }
+            entries.push(Entry {
+                name: e.file_name().to_string_lossy().into_owned(),
+                is_dir: entry_is_dir(&e),
+            });
+        }
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| util::locale_cmp(&a.name, &b.name)));
+    (entries, cut)
+}
+
 /// Entries of a directory, directories first, each group by name.
 pub fn list_dir(dir: &str) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = match std::fs::read_dir(dir) {
-        Ok(read) => read
-            .flatten()
-            .map(|e| Entry {
-                name: e.file_name().to_string_lossy().into_owned(),
-                is_dir: std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false),
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| util::locale_cmp(&a.name, &b.name)));
-    entries
+    read_entries(dir, None).0
 }
 
 fn build(full_path: &str) -> Content {
@@ -325,16 +369,21 @@ fn build(full_path: &str) -> Content {
     };
 
     if stat.is_dir() {
-        let entries = list_dir(full_path);
+        let (entries, partial) = read_entries(full_path, Some(Instant::now() + DIR_LIST_TIME));
         let dirs = entries.iter().filter(|e| e.is_dir).count();
-        let mut budget = DIR_SIZE_BUDGET;
-        let bytes = dir_size(full_path, 0, &mut budget);
-        let size = if budget == 0 {
+        let mut walk = SizeWalk {
+            budget: DIR_SIZE_BUDGET,
+            deadline: Instant::now() + DIR_SIZE_TIME,
+            dev: stat.dev(),
+            cut: false,
+        };
+        let bytes = dir_size(full_path, 0, &mut walk);
+        let size = if walk.cut {
             format!("> {}", fmt_size(bytes))
         } else {
             fmt_size(bytes)
         };
-        let meta = DirMeta { dirs, files: entries.len() - dirs, size };
+        let meta = DirMeta { dirs, files: entries.len() - dirs, size, partial };
         return Content::Dir { entries, meta };
     }
 
@@ -606,12 +655,14 @@ impl State {
             }
             Some(Content::Dir { meta, .. }) => {
                 let rule = dim(&"─".repeat(width));
+                // A listing that was cut short only gives lower bounds.
+                let count = |n: usize| if meta.partial { format!("> {}", n) } else { n.to_string() };
                 vec![
                     self.title(true),
                     rule.clone(),
-                    meta_row("items", &(meta.dirs + meta.files).to_string()),
-                    meta_row("dirs", &meta.dirs.to_string()),
-                    meta_row("files", &meta.files.to_string()),
+                    meta_row("items", &count(meta.dirs + meta.files)),
+                    meta_row("dirs", &count(meta.dirs)),
+                    meta_row("files", &count(meta.files)),
                     meta_row("size", &meta.size),
                     rule,
                 ]
@@ -813,6 +864,33 @@ mod tests {
         assert_eq!(clean_line("a\tb"), "a   b");
         assert_eq!(clean_line("x\x1b[31my"), "x[31my");
         assert_eq!(clean_line("plain"), "plain");
+    }
+
+    #[test]
+    fn folder_size_stops_at_its_limits() {
+        let dir = std::env::temp_dir().join(format!("fsh-size-test-{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("a"), b"12345").unwrap();
+        std::fs::write(sub.join("b"), b"123").unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        let dev = std::fs::metadata(&dir).unwrap().dev();
+        let far = Instant::now() + Duration::from_secs(60);
+
+        let mut walk = SizeWalk { budget: 100, deadline: far, dev, cut: false };
+        assert_eq!(dir_size(&path, 0, &mut walk), 8);
+        assert!(!walk.cut);
+
+        // Out of time: nothing is read and the result is marked as partial.
+        let mut walk = SizeWalk { budget: 100, deadline: Instant::now(), dev, cut: false };
+        assert_eq!(dir_size(&path, 0, &mut walk), 0);
+        assert!(walk.cut);
+
+        // A folder on another device is not entered.
+        let mut walk = SizeWalk { budget: 100, deadline: far, dev: dev.wrapping_add(1), cut: false };
+        assert_eq!(dir_size(&path, 0, &mut walk), 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

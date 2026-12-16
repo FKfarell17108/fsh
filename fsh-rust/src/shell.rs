@@ -2,6 +2,31 @@
 
 use crate::history::HistoryEntry;
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum JobState {
+    Running,
+    Stopped,
+}
+
+/// A pipeline that is running in the background or was stopped with Ctrl+Z.
+pub struct Job {
+    /// The number shown as `[1]` and used as `%1`.
+    pub id: usize,
+    /// Process group of the job; 0 when job control is off.
+    pub pgid: i32,
+    /// Processes of the job that have not finished yet.
+    pub pids: Vec<i32>,
+    /// The last stage of the pipeline; its exit status is the job's.
+    pub last_pid: i32,
+    /// The command line, for `jobs` and status messages.
+    pub cmd: String,
+    pub state: JobState,
+    /// Exit status of the last stage, once it has finished.
+    pub last_code: i32,
+    /// Terminal settings the job had when it was stopped, restored by `fg`.
+    pub modes: Option<libc::termios>,
+}
+
 pub struct Shell {
     /// Aliases in definition order (TS uses a Map, which keeps insertion order).
     pub aliases: Vec<(String, String)>,
@@ -9,8 +34,13 @@ pub struct Shell {
     pub last_exit: i32,
     /// Command history, newest first.
     pub history: Vec<HistoryEntry>,
-    /// Pids of background jobs that have not been reaped yet.
-    pub background: Vec<i32>,
+    /// Background and stopped jobs, oldest first.
+    pub jobs: Vec<Job>,
+    /// True at an interactive terminal: jobs get their own process group, and
+    /// Ctrl+Z, `fg` and `bg` work.
+    pub job_control: bool,
+    /// Process id of the last background job, for `$!`.
+    pub last_bg_pid: i32,
     /// Text a builtin wants placed on the next prompt (for example a command
     /// chosen in the `history` view).
     pub pending_prefill: Option<String>,
@@ -22,9 +52,16 @@ impl Shell {
             aliases: Vec::new(),
             last_exit: 0,
             history: Vec::new(),
-            background: Vec::new(),
+            jobs: Vec::new(),
+            job_control: false,
+            last_bg_pid: 0,
             pending_prefill: None,
         }
+    }
+
+    /// The lowest job number above every job in the list.
+    pub fn next_job_id(&self) -> usize {
+        self.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1
     }
 }
 

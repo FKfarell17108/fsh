@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.0.0
+# FSH: Rust Edition v3.1.1
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -24,13 +24,13 @@ The goal of the port was simple: every screen, every key and every data file of 
 
 | | TypeScript | C | Rust |
 |---|---|---|---|
-| Feature set | Complete | Partial | Complete |
+| Feature set | Complete | Partial | Complete, plus the shell basics the original lacks |
 | Run-time dependencies | Node.js, nvm, npm packages | None | None |
 | Installed as | `dist/` + `node_modules/` | One binary | One binary, about 1.4 MB |
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 75 unit tests + 4 terminal-driven suites |
+| Automated tests | None | None | 94 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -85,6 +85,9 @@ These are deliberate differences. Everything not listed here behaves like the or
 - Redirects also work on builtins (`alias > aliases.txt`).
 - A redirect that cannot be opened cancels the command instead of running it anyway.
 - Errors go to stderr, and exit codes follow POSIX: 127 not found, 126 not executable, 128+N when killed by signal N.
+- A line that cannot be parsed (an unclosed quote, `cmd |`, `echo >`) gives a syntax error and nothing runs. The original ran whatever part of the line it understood.
+- An alias works wherever a command starts, so also after `|`, `&&`, `||`, `;` and `&` (`cd x && ll`). The original only looked at the first word of the line.
+- `exit` without a number keeps the status of the last command, and `cd` reports the real reason it failed (not a directory, permission denied).
 - `ls` and `dir` open the browser only when typed bare at a terminal. With arguments, a pipe or a redirect they are the system programs, so `ls -la`, `ls | wc -l` and scripts keep working.
 
 ### Prompt and typing
@@ -93,6 +96,9 @@ These are deliberate differences. Everything not listed here behaves like the or
 - Scanning `PATH` never blocks typing. On WSL the `PATH` includes slow Windows folders; the scan runs in the background.
 - The login environment is cached in `~/.cache/fsh/login-env` and only read again when a shell startup file changes. The original ran a login shell on every start, about 300 ms each time.
 - In the activity log, Enter on a command puts it on the prompt. In the original it only closed the list.
+- Pasted text is put on the prompt and runs only when Enter is pressed. In the original every pasted line ran as soon as it arrived.
+- Tab completion escapes spaces and other special characters in file names, understands a word typed with quotes or backslashes, and completes a command name after `|`, `&&`, `||` and `;`.
+- Two shells open at once keep each other's command history: a command is added to the end of `~/.fsh_history` instead of the file being written again.
 
 ### File browser (`ls` / `dir`)
 
@@ -112,7 +118,7 @@ These are deliberate differences. Everything not listed here behaves like the or
 - Only the visible lines are drawn, not the whole file on every key.
 - Tabs are expanded and control characters dropped, so a file cannot break the layout. Wide characters are measured properly.
 - Linked folders can be browsed.
-- Folder size stops counting after a fixed number of entries (shown with a leading `>`), so a huge tree cannot stall the cursor.
+- Folder size stops counting after a fixed number of entries or 60 ms (shown with a leading `>`), and does not enter other filesystems, so a huge tree or a slow Windows drive under `/mnt` cannot stall the cursor. The listing of a previewed folder is limited to 120 ms in the same way; when it is cut short the counts are shown with a leading `>`.
 - Pipes and devices are never opened.
 
 ### File operations and trash
@@ -141,6 +147,19 @@ These are deliberate differences. Everything not listed here behaves like the or
 - Two shells open at once do not overwrite each other's activity log.
 - `helps` entries are reworded where this edition behaves differently.
 
+### Shell basics the original does not have
+
+Added in v3.1.0. In the TypeScript edition each of these either failed with "command not found" or was passed to the program as typed.
+
+- Wildcards. `rm *.log` used to hand the program a literal `*.log`.
+- Redirecting error messages. `cmd 2>/dev/null` used to treat `2` as a file name.
+- `export`, `unset`, `NAME=value` and `NAME=value command`.
+- `$(command)`, backticks, `${NAME}` and `${NAME:-default}`.
+- `cd -`.
+- `#` comments on the command line.
+- Job control: Ctrl+Z, `jobs`, `fg`, `bg`, `kill %N`. A background job reports when it is done.
+- Builtins that print text (`alias`, `export`, `jobs`, `type`, `pwd`) can be piped: `alias | grep git`.
+
 ---
 
 ## Features
@@ -149,8 +168,14 @@ The Rust edition has every feature of the original. This is the summary; the per
 
 ### Core shell
 
-- Run any program, with pipes (`|`), redirection (`>`, `>>`, `<`), `&&`, `||`, `;` and background jobs (`&`)
-- Variables (`$HOME`, `$?`), quoting, `~` expansion
+- Run any program, with pipes (`|`), `&&`, `||`, `;` and background jobs (`&`)
+- Redirection: `>`, `>>`, `<`, and for error messages `2>`, `2>>`, `2>&1`, `>&2`, `&>`
+- Wildcards: `*.txt`, `file?.md`, `[abc]*`, across folders (`src/*.rs`)
+- Variables: `$HOME`, `${HOME}`, `${NAME:-default}`, `$?`, `$$`, `$!`
+- Setting variables: `NAME=value`, `export NAME=value`, `unset NAME`, and `NAME=value command` for one command only
+- Command substitution: `$(command)` and backticks
+- Job control: Ctrl+Z stops the running command; `jobs`, `fg`, `bg` and `kill %N` manage it
+- Quoting, `~` expansion, `#` comments
 - Aliases and environment variables from `~/.fshrc`
 - Interactive programs (`vim`, `nano`, `htop`, `ssh`, `sudo`) work as in any shell
 - `fsh -c "command"` runs one command line and exits
@@ -161,7 +186,10 @@ The Rust edition has every feature of the original. This is the summary; the per
 |---|---|
 | `ls` | File browser: grid, preview, git status, search |
 | `dir` | The same browser, folders only |
-| `cd`, `pwd`, `echo`, `type`, `exit` | The usual |
+| `cd`, `pwd`, `echo`, `type`, `exit` | The usual; `cd -` returns to the previous folder |
+| `export` / `unset` | Set, list or remove environment variables |
+| `jobs`, `fg`, `bg` | List jobs; continue one in the foreground or background |
+| `kill %N` | End a job by its number |
 | `clear` / `cls` | Clear the screen and scrollback |
 | `alias` / `unalias` | Manage aliases |
 | `history` | Activity log (also Ctrl+H) |
@@ -184,7 +212,7 @@ The Rust edition has every feature of the original. This is the summary; the per
 - **History manager** (Tab on an empty line): command history grouped by time.
 - **Bookmarks** (Ctrl+B): saved folders.
 - **Completion picker** (Tab): commands, subcommands and paths.
-- **Help** (`helps`): 285 entries in 28 sections.
+- **Help** (`helps`): 300 entries in 28 sections.
 
 ### Prompt
 
@@ -196,6 +224,45 @@ The Rust edition has every feature of the original. This is the summary; the per
 ---
 
 ## Changelog
+
+### v3.1.1 - Fixes
+
+**Aliases after operators, syntax errors, safe paste, history shared between shells**
+
+- Aliases are expanded wherever a command starts: `cd x && ll`, `gs | ll`, `FOO=1 ll`. Quoted text, `$(...)` and comments are left alone.
+- Syntax errors are reported and nothing runs: an unclosed `"`, `'`, `` ` `` or `$(`, a `|`, `&&` or `||` with nothing after it, a redirect without a file. The exit status is 2.
+- Bracketed paste: pasted text is put on the prompt, never run by itself. Several lines become one line joined with `;`, lines ending in `\`, `|`, `&&` or `||` are continued, and comments and control characters are dropped.
+- Tab completion: file names with spaces or special characters are escaped (`My\ File\ \(1\).txt`), words typed with quotes or backslashes are completed, the first word after an operator completes as a command, and a first word with a `/` completes as a path.
+- Command history is appended to `~/.fsh_history`, so two open shells no longer overwrite each other. The file is trimmed back to 500 entries when a shell starts, and is rewritten through a temporary file.
+- `exit` without a number uses the status of the last command; `exit abc` reports the bad argument.
+- `cd` reports why it failed: "Not a directory", "Permission denied".
+- A bare `> file` creates the file.
+- File browser: the cursor no longer freezes on `/mnt`, `/lib` or any folder that holds a slow or mounted filesystem. Adding up a folder's size is limited to 60 ms and stays on one filesystem; before, moving onto `/mnt` in `/` could block for 20 seconds.
+- File browser and Tab completion: listing a folder no longer asks the disk about every entry (only about links), so a folder with thousands of entries on a Windows drive, such as `/mnt/c/Windows/System32`, opens without a pause. The listing shown in the preview panel is limited to 120 ms.
+- 11 new unit tests, 18 new smoke checks and 9 new terminal-driven checks.
+
+---
+
+### v3.1.0 - Shell Basics
+
+**Wildcards, stderr redirects, variables, command substitution, job control**
+
+- Wildcards `*`, `?` and `[...]`, in any part of a path. A pattern that matches nothing is passed on as typed, as in bash.
+- Redirects for error messages: `2>`, `2>>`, `2>&1`, `>&2`, `&>`, `&>>`. They also apply to builtins.
+- `export`, `unset`, `NAME=value`, and `NAME=value command` for a single command.
+- `$(command)` and backticks, also nested and inside double quotes.
+- `${NAME}`, `${NAME:-default}`, `$$` and `$!`.
+- `cd -` returns to the previous folder.
+- `#` starts a comment.
+- Job control: every command runs in its own process group. Ctrl+Z stops it, `jobs` lists, `fg` and `bg` continue, `kill %N` ends a job. Finished background jobs are reported at the next prompt.
+- Text builtins work inside pipelines (`alias | grep x`, `export | sort`).
+- 15 new entries in `helps`; new terminal-driven test suite for job control.
+
+Not included yet: `if` / `for` / `while`, functions, here-documents (`<<`), brace expansion (`{a,b}`) and arithmetic (`$((1+2))`). Scripts that need them still run through their own interpreter (`#!/bin/bash`).
+
+Every variable is an environment variable in FSH: `NAME=value` on its own does the same as `export NAME=value`.
+
+---
 
 ### v3.0.0 - Rust Edition
 
@@ -281,6 +348,7 @@ python3 tests/interactive.py  # prompt, line editor, completion
 python3 tests/screens.py      # history manager, bookmarks, activity log
 python3 tests/browser.py      # ls / dir browser, file operations, undo
 python3 tests/extras.py       # search, trash, helps, neofetch
+python3 tests/jobs.py         # Ctrl+C, Ctrl+Z, jobs, fg, bg, kill %N
 ```
 
 The Python suites start the shell in a pseudo-terminal, press keys and read the screen. All of them run in a throwaway home directory, so your own history, bookmarks and trash are never touched. Build with `cargo build --release` first.

@@ -323,7 +323,7 @@ impl Browser {
                 .flatten()
                 .map(|e| Entry {
                     name: e.file_name().to_string_lossy().into_owned(),
-                    is_dir: std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false),
+                    is_dir: crate::preview::entry_is_dir(&e),
                 })
                 .filter(|e| e.is_dir || !dirs_only)
                 .collect(),

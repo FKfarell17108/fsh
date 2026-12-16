@@ -1,6 +1,6 @@
 //! Terminal helpers: raw mode, size, signals and chalk-compatible colours.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::OnceLock;
 
 /// Set by the SIGWINCH handler; the line editor redraws when it sees it.
@@ -77,14 +77,84 @@ unsafe fn set_handler(sig: libc::c_int, handler: libc::sighandler_t) {
 ///
 /// SIGINT and SIGQUIT get a do-nothing handler rather than SIG_IGN: handlers
 /// reset to the default in child processes, so Ctrl+C still kills the command
-/// that is running while the shell itself survives. SIGTSTP is ignored because
-/// there is no job control.
+/// that is running while the shell itself survives. SIGTSTP is ignored so that
+/// Ctrl+Z stops the running job and never the shell.
 pub fn install_signals() {
     unsafe {
         set_handler(libc::SIGINT, on_noop as extern "C" fn(libc::c_int) as libc::sighandler_t);
         set_handler(libc::SIGQUIT, on_noop as extern "C" fn(libc::c_int) as libc::sighandler_t);
         set_handler(libc::SIGWINCH, on_winch as extern "C" fn(libc::c_int) as libc::sighandler_t);
         set_handler(libc::SIGTSTP, libc::SIG_IGN);
+    }
+}
+
+/// Descriptor of the controlling terminal while job control is on, else -1.
+static TTY_FD: AtomicI32 = AtomicI32::new(-1);
+/// The shell's own process group.
+static SHELL_PGID: AtomicI32 = AtomicI32::new(0);
+
+/// Turns job control on when the shell owns a terminal: every job then runs
+/// in its own process group and Ctrl+Z, `fg` and `bg` work. Returns whether it
+/// is on.
+pub fn init_job_control() -> bool {
+    unsafe {
+        if libc::isatty(libc::STDIN_FILENO) == 0 {
+            return false;
+        }
+        let pgid = libc::getpgrp();
+        // Only a shell in the foreground may hand the terminal around.
+        if libc::tcgetpgrp(libc::STDIN_FILENO) != pgid {
+            return false;
+        }
+        // A private copy, so jobs with redirected stdin can still be given
+        // the terminal. It is closed in every program the shell starts.
+        let fd = libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 10);
+        if fd < 0 {
+            return false;
+        }
+        // The shell takes the terminal back from a job while it is itself in
+        // the background; without this it would be stopped for doing so.
+        set_handler(libc::SIGTTOU, libc::SIG_IGN);
+        set_handler(libc::SIGTTIN, libc::SIG_IGN);
+        TTY_FD.store(fd, Ordering::Relaxed);
+        SHELL_PGID.store(pgid, Ordering::Relaxed);
+    }
+    true
+}
+
+pub fn tty_fd() -> i32 {
+    TTY_FD.load(Ordering::Relaxed)
+}
+
+/// Makes `pgid` the terminal's foreground group.
+pub fn give_terminal(pgid: i32) {
+    let fd = tty_fd();
+    if fd >= 0 {
+        unsafe { libc::tcsetpgrp(fd, pgid) };
+    }
+}
+
+/// Gives the terminal back to the shell.
+pub fn take_terminal() {
+    give_terminal(SHELL_PGID.load(Ordering::Relaxed));
+}
+
+/// The terminal's current settings (echo, line mode and so on).
+pub fn terminal_modes() -> Option<libc::termios> {
+    let fd = tty_fd();
+    if fd < 0 {
+        return None;
+    }
+    unsafe {
+        let mut modes: libc::termios = std::mem::zeroed();
+        (libc::tcgetattr(fd, &mut modes) == 0).then_some(modes)
+    }
+}
+
+pub fn set_terminal_modes(modes: &libc::termios) {
+    let fd = tty_fd();
+    if fd >= 0 {
+        unsafe { libc::tcsetattr(fd, libc::TCSADRAIN, modes) };
     }
 }
 

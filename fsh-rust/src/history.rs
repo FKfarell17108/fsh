@@ -2,6 +2,11 @@
 //!
 //! File format, shared with the TypeScript version: one `<ms timestamp>|<cmd>`
 //! per line, oldest first, at most 500 entries.
+//!
+//! Deliberate difference from the TypeScript version: a new command is added
+//! to the end of the file instead of the whole file being written again, so
+//! two shells open at once keep each other's commands. The file is brought
+//! back to 500 entries when a shell starts.
 
 use crate::shell::home_dir;
 use std::path::PathBuf;
@@ -87,8 +92,41 @@ pub fn serialize(entries: &[HistoryEntry]) -> String {
     out
 }
 
+/// Replaces the whole file with `entries`. The new contents are written to a
+/// second file first, so a crash cannot leave the history half written.
 pub fn save(entries: &[HistoryEntry]) {
-    let _ = std::fs::write(history_file(), serialize(entries));
+    let path = history_file();
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, serialize(entries)).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::write(&path, serialize(entries));
+}
+
+/// Adds one entry to the end of the file, leaving what other shells wrote.
+pub fn append(entry: &HistoryEntry) {
+    use std::io::Write;
+    let line = format!("{}|{}\n", entry.ts, entry.cmd);
+    let file = std::fs::OpenOptions::new().append(true).create(true).open(history_file());
+    if let Ok(mut file) = file {
+        // One write, so lines from two shells cannot interleave.
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Loads the history at startup, and rewrites the file when appended lines
+/// have let it grow well past `HISTORY_SIZE`.
+pub fn load_and_compact() -> Vec<HistoryEntry> {
+    let contents = match std::fs::read(history_file()) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => return Vec::new(),
+    };
+    let entries = parse(&contents);
+    if contents.lines().count() > HISTORY_SIZE * 2 {
+        save(&entries);
+    }
+    entries
 }
 
 /// Puts `cmd` at the front with the current time and drops older duplicates.

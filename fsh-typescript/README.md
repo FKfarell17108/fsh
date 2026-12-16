@@ -2,7 +2,7 @@
 
 > A custom Unix shell built with TypeScript and Node.js, designed for FK Universe to deliver a unique terminal experience.
 
-> **Status: original edition (master).** This is where every FSH feature was first designed, and it remains the reference for all ports. For daily use it has been succeeded by the [Rust edition](../fsh-rust/) (v3.0.0), which has the same features as a single native binary and fixes the bugs found while porting. See the [repository overview](../README.md) for all editions.
+> **Status: original edition (master).** This is where every FSH feature was first designed, and it remains the reference for all ports. For daily use it has been succeeded by the [Rust edition](../fsh-rust/) (v3.x), which has the same features as a single native binary and fixes the bugs found while porting. See the [repository overview](../README.md) for all editions.
 
 ---
 

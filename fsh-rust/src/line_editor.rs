@@ -6,13 +6,17 @@
 //! history with Up/Down, and Tab completion. Input is UTF-8 aware, long lines
 //! wrap, and the line is syntax-coloured as it is typed.
 //!
+//! Pasted text is put on the line and never run by itself (bracketed paste):
+//! Node's readline runs every pasted line as soon as it arrives.
+//!
 //! Keys that open a full-screen view (Ctrl+B bookmarks, Ctrl+H activity,
 //! Tab pickers) end the read with `ReadResult::Hotkey`; the caller shows the
 //! view and starts a new read with whatever text should be on the line.
 
 use crate::completion;
 use crate::highlight;
-use crate::keys::{read_key, Key};
+use crate::keys::{read_key, read_paste, Key};
+use crate::parser::comment_start;
 use crate::shell::Shell;
 use crate::term::{self, RawMode, WINCH};
 use std::io::Write;
@@ -132,7 +136,7 @@ impl<'a> Editor<'a> {
     fn finish(&mut self) {
         self.pos = self.buf.len();
         self.refresh();
-        write_out("\r\n");
+        write_out(&format!("{}\r\n", PASTE_OFF));
     }
 
     /// Removes the prompt and the line from the screen.
@@ -142,6 +146,7 @@ impl<'a> Editor<'a> {
             out.push_str(&format!("\x1b[{}A", self.cursor_row));
         }
         out.push_str("\r\x1b[J");
+        out.push_str(PASTE_OFF);
         self.cursor_row = 0;
         write_out(&out);
     }
@@ -238,6 +243,59 @@ impl<'a> Editor<'a> {
     }
 }
 
+/// Asks the terminal to mark pasted text, and to stop doing so. It is only on
+/// while the prompt is reading: programs set it up for themselves.
+const PASTE_ON: &str = "\x1b[?2004h";
+const PASTE_OFF: &str = "\x1b[?2004l";
+
+/// Turns pasted text into something that fits on one command line. Nothing
+/// is run: the result is only put on the line.
+///
+/// Lines become commands separated by `;`. A line that ends with `\\`, `|`,
+/// `&&` or `||` continues on the next one, comments are dropped (a `#` would
+/// swallow everything after it once the lines are joined), and control
+/// characters are removed.
+fn clean_paste(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::new();
+    // True when the previous line asked to be continued.
+    let mut joined = true;
+
+    for raw in text.split('\n') {
+        let line: String = raw
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        let line = match comment_start(&line) {
+            Some(at) => &line[..at],
+            None => &line[..],
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !joined {
+            out.push_str("; ");
+        }
+        match line.strip_suffix('\\') {
+            // A backslash at the end joins the next line straight on.
+            Some(rest) if !rest.ends_with('\\') => {
+                out.push_str(rest);
+                joined = true;
+            }
+            _ => {
+                out.push_str(line);
+                joined = line.ends_with('|') || line.ends_with("&&");
+                if joined {
+                    out.push(' ');
+                }
+            }
+        }
+    }
+    out
+}
+
 fn write_out(s: &str) {
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(s.as_bytes());
@@ -262,6 +320,7 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
         saved: Vec::new(),
     };
     WINCH.store(false, Ordering::Relaxed);
+    write_out(PASTE_ON);
     ed.refresh();
 
     loop {
@@ -292,6 +351,13 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
             Key::Char(c) => {
                 ed.buf.insert(ed.pos, c);
                 ed.pos += 1;
+                None
+            }
+            Key::Paste => {
+                let text: Vec<char> = clean_paste(&read_paste()).chars().collect();
+                let at = ed.pos;
+                ed.pos += text.len();
+                ed.buf.splice(at..at, text);
                 None
             }
             Key::Backspace => {
@@ -393,6 +459,17 @@ mod tests {
         assert_eq!(l.position(), (1, 0));
         l.advance(1);
         assert_eq!(l.position(), (1, 1));
+    }
+
+    #[test]
+    fn pasted_lines_become_one_command_line() {
+        assert_eq!(clean_paste("echo a\n"), "echo a");
+        assert_eq!(clean_paste("echo a\r\necho b\n\n"), "echo a; echo b");
+        assert_eq!(clean_paste("ls |\n  wc -l"), "ls | wc -l");
+        assert_eq!(clean_paste("true &&\necho ok"), "true && echo ok");
+        assert_eq!(clean_paste("echo a \\\n  b"), "echo a b");
+        assert_eq!(clean_paste("# note\necho a # why\necho '#b'"), "echo a; echo '#b'");
+        assert_eq!(clean_paste("a\tb\x1b[31m\x07"), "a b[31m");
     }
 
     #[test]

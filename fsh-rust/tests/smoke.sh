@@ -70,6 +70,36 @@ check "unalias"           $'alias a=b\nunalias a\nalias'           '(no aliases 
 check "type builtin"      'type cd'                                'cd is a shell builtin'
 check "type missing"      'type nosuchcmd_zz'                      'nosuchcmd_zz: not found'
 
+
+# --- wildcards, variables, substitution, stderr ---------------------------
+mkdir -p g/inner
+touch g/a.md g/b.md g/c.txt g/.hid.md g/inner/x.md "g/sp ace.md"
+check "wildcard"          'cd g; echo *.md'                        'a.md b.md sp ace.md'
+check "wildcard quoted"   'cd g; echo "*.md" \*.md'                '*.md *.md'
+check "wildcard no match" 'cd g; echo *.zip'                       '*.zip'
+check "wildcard dirs"     'cd g; echo */*.md .*.md ?.txt [ab].md'  'inner/x.md .hid.md c.txt a.md b.md'
+check "wildcard one arg"  'cd g; ls sp*.md | wc -l'                '1'
+check "comment"           'echo a # b'                             'a'
+check "hash in word"      'echo a#b "# c"'                         'a#b # c'
+check "export"            'export FOO=1; echo $FOO; unset FOO; echo [$FOO]' $'1\n[]'
+check "export bad name"   'export 1x=2; echo $?'                   $'fsh: export: `1x=2\': not a valid identifier\n1'
+check "export in a pipe"  'export ZED=9; export | grep ^export.ZED' 'export ZED="9"'
+check "assign"            'FOO=3; echo $FOO ${FOO}x ${NOPE:-dflt}' '3 3x dflt'
+check "assign for one"    'A=1 B=2 sh -c "echo \$A\$B"; echo [$A]' $'12\n[]'
+check "assign tilde"      'x=~/q; echo $x'                         "$HOME/q"
+check "substitution"      'echo $(pwd) `echo tick`'                "$HOME tick"
+check "substitution split" 'printf "%s," $(echo a b c)'            'a,b,c,'
+check "substitution quoted" 'printf "%s," "$(echo a b c)"'         'a b c,'
+check "substitution nested" 'echo n=$(echo $(echo deep))'          'n=deep'
+check "stderr to null"    'ls /nonexistent 2>/dev/null; echo $?'   '2'
+check "stderr to pipe"    'ls /nonexistent 2>&1 | wc -l'           '1'
+check "both to file"      'ls /nonexistent > o.txt 2>&1; wc -l < o.txt' '1'
+check "both short form"   'ls /nonexistent &> o2.txt; wc -l < o2.txt'   '1'
+check "stderr order"      'sh -c "echo out; echo err >&2" 2>&1 >/dev/null' 'err'
+check "builtin stderr"    'cd /nonexistent 2>/dev/null; echo $?'   '1'
+check "cd dash"           'cd sub; cd -; pwd'                      "$HOME"$'\n'"$HOME"
+check "alias in a pipe"   $'alias zz=echo\nalias | grep -c zz'     '1'
+
 bg_out="$(printf 'true & echo after\n' | timeout 10 "$BIN" 2>&1 | sed 's/^\[[0-9]*\]$/[PID]/')"
 if [ "$bg_out" == $'[PID]\nafter' ]; then
     pass=$((pass + 1))
@@ -77,6 +107,21 @@ else
     fail=$((fail + 1))
     printf 'FAIL background then\n  actual: %q\n' "$bg_out"
 fi
+
+# --- aliases after operators, syntax errors, exit and cd ---------------------
+check "alias after &&"    $'alias hi="echo HELLO"\ntrue && hi; echo x | hi' $'HELLO\nHELLO'
+check "alias after assign" $'alias pv="sh -c"\nV=7 pv "echo \$V"'  '7'
+check "alias not in quotes" $'alias hi="echo HELLO"\necho "a; hi" \; hi' 'a; hi ; hi'
+check "syntax open quote" $'echo "open\necho $?'                    $'fsh: syntax error: missing closing "\n2'
+check "syntax apostrophe" "echo it's"                               "fsh: syntax error: missing closing '"
+check "syntax open paren" 'echo $(pwd'                              'fsh: syntax error: missing closing )'
+check "syntax end pipe"   $'echo a |\necho $?'                      $'fsh: syntax error: unexpected end of line\n2'
+check "syntax lone pipe"  '| wc'                                    "fsh: syntax error near unexpected token \`|'"
+check "syntax no target"  'echo a >'                                'fsh: syntax error: unexpected end of line'
+check "syntax runs nothing" 'echo first; echo "open'                'fsh: syntax error: missing closing "'
+check "trailing semicolon" 'echo a;'                                'a'
+check "bare redirect"     '> made.txt; ls made.txt'                 'made.txt'
+check "cd not a dir"      'cd two.txt; echo $?'                     $'cd: two.txt: Not a directory\n1'
 
 check "source other"      'source two.txt'                         'fsh: source: currently only sourcing ~/.fshrc is supported'
 check "fshrc path"        'fshrc path'                             "$HOME/.fshrc"
@@ -88,6 +133,11 @@ check "neofetch on"       'neofetch on'                            'status: neof
 
 check_code "exit code"    'exit 3'    3
 check_code "last status"  'false'     1
+check_code "exit keeps status" 'false; exit' 1
+check_code "exit after ok" 'true; exit' 0
+check_code "exit wraps"   'exit 256'  0
+check_code "exit bad arg" 'exit abc'  2
+check_code "syntax error" 'echo "x'   2
 check_code "success"      'true'      0
 check_code "signal"       'sh -c "kill -TERM \$\$"' 143
 
