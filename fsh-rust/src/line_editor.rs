@@ -6,6 +6,11 @@
 //! history with Up/Down, and Tab completion. Input is UTF-8 aware, long lines
 //! wrap, and the line is syntax-coloured as it is typed.
 //!
+//! Two things Node's readline does not have: Up and Down only walk through
+//! the commands that start with what is already typed, and the newest such
+//! command is shown in grey after the cursor as a suggestion. Right or End
+//! takes all of it, Ctrl+Right or Alt+F takes one word.
+//!
 //! Pasted text is put on the line and never run by itself (bracketed paste):
 //! Node's readline runs every pasted line as soon as it arrives.
 //!
@@ -15,6 +20,7 @@
 
 use crate::completion;
 use crate::highlight;
+use crate::history::HistoryEntry;
 use crate::keys::{read_key, read_paste, Key};
 use crate::parser::comment_start;
 use crate::shell::Shell;
@@ -83,6 +89,37 @@ struct Editor<'a> {
     cursor_row: usize,
     hist_index: Option<usize>,
     saved: Vec<char>,
+    /// False once the line is final, so no suggestion is left on the screen.
+    suggesting: bool,
+}
+
+/// The rest of the newest history command that starts with `line`.
+fn suggest<'h>(history: &'h [HistoryEntry], line: &str) -> Option<&'h str> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    history
+        .iter()
+        .find(|e| e.cmd.len() > line.len() && e.cmd.starts_with(line))
+        .map(|e| &e.cmd[line.len()..])
+}
+
+/// Index of the next older (`older`) or newer command after `from` that
+/// starts with `prefix` and is not `current`, the text already on the line.
+fn history_step(
+    history: &[HistoryEntry],
+    from: Option<usize>,
+    older: bool,
+    prefix: &str,
+    current: &str,
+) -> Option<usize> {
+    let fits = |i: &usize| history[*i].cmd.starts_with(prefix) && history[*i].cmd != current;
+    if older {
+        let start = from.map_or(0, |i| i + 1);
+        (start..history.len()).find(fits)
+    } else {
+        (0..from?).rev().find(fits)
+    }
 }
 
 impl<'a> Editor<'a> {
@@ -110,6 +147,13 @@ impl<'a> Editor<'a> {
             layout.advance(char_width(c));
         }
         out.push_str(&highlight::highlight(&self.line(), self.sh));
+        let typed_end = layout.position();
+        if let Some(rest) = self.suggestion() {
+            for c in rest.chars() {
+                layout.advance(char_width(c));
+            }
+            out.push_str(&term::gray(&rest));
+        }
         if layout.col >= cols {
             // The row is exactly full: move to the next one explicitly so the
             // terminal and our bookkeeping agree on where the cursor is.
@@ -117,7 +161,7 @@ impl<'a> Editor<'a> {
         }
         let end = layout.position();
         if self.pos >= self.buf.len() {
-            cursor = end;
+            cursor = typed_end;
         }
 
         if end.0 > cursor.0 {
@@ -134,6 +178,7 @@ impl<'a> Editor<'a> {
 
     /// Moves below the edited line, ready for command output.
     fn finish(&mut self) {
+        self.suggesting = false;
         self.pos = self.buf.len();
         self.refresh();
         write_out(&format!("{}\r\n", PASTE_OFF));
@@ -183,14 +228,40 @@ impl<'a> Editor<'a> {
         p
     }
 
-    fn history_prev(&mut self) {
-        let next = match self.hist_index {
-            None => 0,
-            Some(i) => i + 1,
-        };
-        if next >= self.sh.history.len() {
-            return;
+    /// The grey text after the cursor, when there is one to show: only at
+    /// the end of a line that is being typed, not while walking the history.
+    fn suggestion(&self) -> Option<String> {
+        if !self.suggesting || self.hist_index.is_some() || self.pos < self.buf.len() {
+            return None;
         }
+        suggest(&self.sh.history, &self.line()).map(str::to_string)
+    }
+
+    /// Takes the suggestion onto the line: all of it, or its first word.
+    /// Returns false when there was nothing to take.
+    fn accept_suggestion(&mut self, word_only: bool) -> bool {
+        let Some(rest) = self.suggestion() else {
+            return false;
+        };
+        let mut take = rest.len();
+        if word_only {
+            let lead = rest.len() - rest.trim_start().len();
+            take = rest[lead..].find(char::is_whitespace).map_or(rest.len(), |i| lead + i);
+        }
+        self.buf.extend(rest[..take].chars());
+        self.pos = self.buf.len();
+        true
+    }
+
+    /// Up: the next older command that starts with what was typed.
+    fn history_prev(&mut self) {
+        let prefix: String = match self.hist_index {
+            None => self.line(),
+            Some(_) => self.saved.iter().collect(),
+        };
+        let Some(next) = history_step(&self.sh.history, self.hist_index, true, &prefix, &self.line()) else {
+            return;
+        };
         if self.hist_index.is_none() {
             self.saved = self.buf.clone();
         }
@@ -199,18 +270,22 @@ impl<'a> Editor<'a> {
         self.set_line(&cmd);
     }
 
+    /// Down: the next newer one, and at the end back to what was typed.
     fn history_next(&mut self) {
-        match self.hist_index {
-            None => {}
-            Some(0) => {
+        if self.hist_index.is_none() {
+            return;
+        }
+        let prefix: String = self.saved.iter().collect();
+        match history_step(&self.sh.history, self.hist_index, false, &prefix, &self.line()) {
+            Some(i) => {
+                self.hist_index = Some(i);
+                let cmd = self.sh.history[i].cmd.clone();
+                self.set_line(&cmd);
+            }
+            None => {
                 self.hist_index = None;
                 self.buf = std::mem::take(&mut self.saved);
                 self.pos = self.buf.len();
-            }
-            Some(i) => {
-                self.hist_index = Some(i - 1);
-                let cmd = self.sh.history[i - 1].cmd.clone();
-                self.set_line(&cmd);
             }
         }
     }
@@ -318,13 +393,30 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
         cursor_row: 0,
         hist_index: None,
         saved: Vec::new(),
+        suggesting: true,
     };
     WINCH.store(false, Ordering::Relaxed);
     write_out(PASTE_ON);
     ed.refresh();
 
     loop {
-        let hotkey = match read_key() {
+        let key = read_key();
+        // A line that was changed by hand is a new line: Up and Down then
+        // search for what it says now.
+        if matches!(
+            key,
+            Key::Char(_)
+                | Key::Paste
+                | Key::Backspace
+                | Key::Delete
+                | Key::Ctrl('w' | 'u' | 'k' | 'd')
+                | Key::AltBackspace
+                | Key::WordDelete
+                | Key::Alt('d')
+        ) {
+            ed.hist_index = None;
+        }
+        let hotkey = match key {
             Key::Resize => None,
             Key::Eof => {
                 ed.finish();
@@ -378,7 +470,9 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
                 None
             }
             Key::Right | Key::Ctrl('f') => {
-                ed.pos = (ed.pos + 1).min(ed.buf.len());
+                if !ed.accept_suggestion(false) {
+                    ed.pos = (ed.pos + 1).min(ed.buf.len());
+                }
                 None
             }
             Key::Home | Key::Ctrl('a') => {
@@ -386,7 +480,9 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
                 None
             }
             Key::End | Key::Ctrl('e') => {
-                ed.pos = ed.buf.len();
+                if !ed.accept_suggestion(false) {
+                    ed.pos = ed.buf.len();
+                }
                 None
             }
             Key::WordLeft | Key::Alt('b') => {
@@ -394,7 +490,9 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
                 None
             }
             Key::WordRight | Key::Alt('f') => {
-                ed.pos = ed.word_right();
+                if !ed.accept_suggestion(true) {
+                    ed.pos = ed.word_right();
+                }
                 None
             }
             Key::Ctrl('w') | Key::AltBackspace => {
@@ -459,6 +557,40 @@ mod tests {
         assert_eq!(l.position(), (1, 0));
         l.advance(1);
         assert_eq!(l.position(), (1, 1));
+    }
+
+    fn entries(cmds: &[&str]) -> Vec<HistoryEntry> {
+        cmds.iter().map(|c| HistoryEntry { cmd: c.to_string(), ts: 0 }).collect()
+    }
+
+    #[test]
+    fn suggests_the_newest_command_with_the_same_start() {
+        let h = entries(&["git status", "ls", "git stash pop", "git"]);
+        assert_eq!(suggest(&h, "git st"), Some("atus"));
+        assert_eq!(suggest(&h, "git sta"), Some("tus"));
+        assert_eq!(suggest(&h, "git stas"), Some("h pop"));
+        assert_eq!(suggest(&h, "git status"), None);
+        assert_eq!(suggest(&h, "x"), None);
+        assert_eq!(suggest(&h, ""), None);
+        assert_eq!(suggest(&h, "  "), None);
+    }
+
+    #[test]
+    fn up_and_down_keep_to_what_was_typed() {
+        let h = entries(&["git status", "ls", "git stash pop", "pwd", "git status"]);
+        // Empty line: every command, newest first.
+        assert_eq!(history_step(&h, None, true, "", ""), Some(0));
+        assert_eq!(history_step(&h, Some(0), true, "", "git status"), Some(1));
+        // With a start typed: only commands that begin with it, and never
+        // the same text twice in a row.
+        assert_eq!(history_step(&h, None, true, "git", "git"), Some(0));
+        assert_eq!(history_step(&h, Some(0), true, "git", "git status"), Some(2));
+        assert_eq!(history_step(&h, Some(2), true, "git", "git stash pop"), Some(4));
+        assert_eq!(history_step(&h, Some(4), true, "git", "git status"), None);
+        // Down walks back, and past the newest there is nothing.
+        assert_eq!(history_step(&h, Some(2), false, "git", "git stash pop"), Some(0));
+        assert_eq!(history_step(&h, Some(0), false, "git", "git status"), None);
+        assert_eq!(history_step(&h, None, true, "zz", "zz"), None);
     }
 
     #[test]

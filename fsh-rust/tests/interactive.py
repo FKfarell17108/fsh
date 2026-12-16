@@ -109,6 +109,21 @@ def main():
     step("paste runs on enter", b"\r", "\r\np1\r\np2\r\n")
     # A line that cannot be parsed is reported, and nothing runs.
     step("syntax error", b"echo ok; echo 'open\r", "fsh: syntax error: missing closing '", absent="\r\nok\r\n")
+    # Suggestion: the rest of the newest matching command is shown in grey
+    # after the cursor; Right takes all of it, Alt+F one word.
+    step("suggestion setup", b"echo sugg-alpha one\recho sugg-beta two\r", "\r\nsugg-beta two\r\n")
+    step("suggestion shown", b"echo sugg-a", "\x1b[90mlpha one")
+    step("suggestion accepted", b"\x1b[C\r", "\r\nsugg-alpha one\r\n")
+    step("suggestion one word", b"echo sugg-b\x1bf\r", "\r\nsugg-beta\r\n", absent="\r\nsugg-beta two\r\n")
+    # Enter runs what was typed, never the grey text.
+    step("suggestion not run", b"echo sugg-al\r", "\r\nsugg-al\r\n", absent="\r\nsugg-alpha one\r\n")
+    # Up only walks through commands that start with what is typed.
+    step("up with a start", b"echo sugg-alp\x1b[A\r", "\r\nsugg-alpha one\r\n")
+    step("up twice with a start", b"echo sugg-b\x1b[A\x1b[A\r", "\r\nsugg-beta two\r\n")
+    # Down walks back and ends at the text that was typed.
+    step("down returns to typed", b"echo sugg-b\x1b[A\x1b[A\x1b[B\x1b[B!\r", "\r\nsugg-b!\r\n")
+    # A command typed with a space in front runs but is not saved.
+    step("space keeps it out of history", b" echo hidden-cmd\r", "\r\nhidden-cmd\r\n")
     # A command another shell added to the history file must survive.
     with open(os.path.join(home, ".fsh_history"), "a") as f:
         f.write("5|echo from-another-shell\n")
@@ -129,6 +144,8 @@ def main():
         failures.append(f"history file does not end with the last command: {history[-3:]!r}")
     if not any(line.endswith("|echo from-another-shell") for line in history):
         failures.append("a command added by another shell was lost from the history file")
+    if any("hidden-cmd" in line for line in history):
+        failures.append("a command typed with a leading space was saved to history")
     if any(line.endswith("|echo never") for line in history):
         failures.append("a line cancelled with Ctrl+C was saved to history")
 

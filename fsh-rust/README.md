@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.1.1
+# FSH: Rust Edition v3.2.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 94 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 96 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -219,11 +219,23 @@ The Rust edition has every feature of the original. This is the summary; the per
 - Current folder, git branch and status (staged, modified, untracked, ahead/behind)
 - Syntax colouring while typing
 - Editing keys: arrows, Home/End, Delete, Ctrl+A/E/F, Ctrl+U/K/W, Ctrl+L, Ctrl+P/N, Alt+B/F/D, Ctrl+Left/Right, history with Up/Down
+- Up and Down only walk through the commands that start with what is already typed
+- Suggestion from history in grey after the cursor: Right or End takes all of it, Ctrl+Right or Alt+F one word
+- A command typed with a space in front is run but not saved to the history or the activity log
 - UTF-8 input and wrapping of long lines
 
 ---
 
 ## Changelog
+
+### v3.2.0 - Typing
+
+- Up and Down search by what is typed: with `git` on the line, Up only shows commands that start with `git`, and Down comes back to the typed text. On an empty line they walk the whole history as before. Editing a recalled line starts a new search from what it says now.
+- Suggestions: while typing, the rest of the newest command in the history that starts the same way is shown in grey after the cursor. Right, End, Ctrl+F or Ctrl+E takes all of it; Ctrl+Right or Alt+F takes one word. Enter runs only what was typed.
+- A command typed with a space in front is run but not written to `~/.fsh_history` or the activity log, so a line holding a password can be kept out of both.
+- 2 new unit tests and 10 new terminal-driven checks.
+
+---
 
 ### v3.1.1 - Fixes
 

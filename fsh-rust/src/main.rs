@@ -125,9 +125,14 @@ fn interactive_loop(sh: &mut Shell) {
                 if line.is_empty() {
                     continue;
                 }
-                history::push(&mut sh.history, &line);
-                history::append(&sh.history[0]);
-                activity::log_event("command", &line, "");
+                // A command typed with a space in front is run but not kept,
+                // which is how a line holding a password stays out of the
+                // history file and the activity log.
+                if !input.starts_with(' ') {
+                    history::push(&mut sh.history, &line);
+                    history::append(&sh.history[0]);
+                    activity::log_event("command", &line, "");
+                }
                 run_line(&line, sh);
                 if let Some(text) = sh.pending_prefill.take() {
                     prefill = text;
