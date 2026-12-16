@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.4.0
+# FSH: Rust Edition v3.5.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 100 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 103 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -191,6 +191,9 @@ The Rust edition has every feature of the original. This is the summary; the per
 | `exec program` | Replace the shell with another program |
 | `wait` | Wait for background jobs (all, `%N` or a process id); Ctrl+C stops waiting |
 | `umask` | Show or set the permission mask for new files |
+| `open` | Open a folder, file or web address with its desktop application (Explorer and Windows applications under WSL); without arguments, the current folder |
+| `copy` | Put what is piped in, or the files named, on the clipboard (`pwd \| copy`, `copy notes.txt`) |
+| `clipboard` | Print the text on the clipboard (`clipboard > notes.txt`) |
 | `export` / `unset` | Set, list or remove environment variables |
 | `jobs`, `fg`, `bg` | List jobs; continue one in the foreground or background |
 | `kill %N` | End a job by its number |
@@ -229,10 +232,23 @@ The Rust edition has every feature of the original. This is the summary; the per
 - Ctrl+Y puts back the text last removed with Ctrl+U, Ctrl+K, Ctrl+W or Alt+D
 - Alt+. inserts the last word of the previous command; pressed again, of the one before
 - UTF-8 input and wrapping of long lines
+- The terminal is told which folder the shell is in (a duplicated tab or pane in Windows Terminal starts there) and where each prompt and command starts and ends; `FSH_NO_MARKS=1` turns this off
 
 ---
 
 ## Changelog
+
+### v3.5.0 - Desktop
+
+- Folder reporting: before every prompt the terminal is told the current folder. Under WSL it is given the way Windows names it (`C:\Users\me`, `\\wsl.localhost\Ubuntu\home\me`), which is what lets Windows Terminal start a duplicated tab or pane in the same folder. Other terminals get a `file://` address.
+- Prompt marks: the start and end of the prompt, the start of a command's output and its exit status are marked for the terminal (OSC 133). A terminal that knows them can jump from command to command and show failed ones. Terminals that do not know the codes ignore them; `FSH_NO_MARKS=1` turns all of it off.
+- `open` opens a folder, a file or a web address with its application: `open .`, `open report.pdf`, `open https://example.com`. Under WSL this goes through `explorer.exe`, elsewhere through `xdg-open`.
+- `copy` puts text on the clipboard, from a pipe (`git log -5 | copy`) or from files (`copy notes.txt`). One newline at the end is left off. Under WSL the text is given to `clip.exe` as UTF-16, so letters outside English arrive intact.
+- `clipboard` prints the clipboard as text with Linux line ends (`clipboard > notes.txt`, `clipboard | wc -l`).
+- The Windows programs are found even when WSL is set up to leave the Windows folders out of PATH.
+- 3 new unit tests, 16 new smoke checks and 9 new terminal-driven checks. The checks use stand-ins for the Windows programs.
+
+---
 
 ### v3.4.0 - Builtins and Keys
 

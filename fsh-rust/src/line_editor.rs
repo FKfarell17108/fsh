@@ -23,6 +23,7 @@
 //! view and starts a new read with whatever text should be on the line.
 
 use crate::completion;
+use crate::desktop;
 use crate::highlight;
 use crate::history::HistoryEntry;
 use crate::keys::{read_key, read_paste, Key};
@@ -230,12 +231,18 @@ impl<'a> Editor<'a> {
         write_out(&out);
     }
 
-    /// Moves below the edited line, ready for command output.
-    fn finish(&mut self) {
+    /// Moves below the edited line, ready for command output. `runs` is
+    /// true when the line is about to be run, which the terminal is told.
+    fn finish(&mut self, runs: bool) {
         self.suggesting = false;
         self.pos = self.buf.len();
         self.refresh();
-        write_out(&format!("{}\r\n", PASTE_OFF));
+        let mark = if runs && desktop::marks_enabled() && !self.line().trim().is_empty() {
+            desktop::OUTPUT_START
+        } else {
+            ""
+        };
+        write_out(&format!("{}{}\r\n", PASTE_OFF, mark));
     }
 
     /// Removes the prompt and the line from the screen.
@@ -498,20 +505,20 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
         let hotkey = match key {
             Key::Resize => None,
             Key::Eof => {
-                ed.finish();
+                ed.finish(false);
                 return ReadResult::Eof;
             }
             Key::Enter => {
-                ed.finish();
+                ed.finish(true);
                 return ReadResult::Line(ed.line());
             }
             Key::Ctrl('c') => {
-                ed.finish();
+                ed.finish(false);
                 return ReadResult::Interrupted;
             }
             Key::Ctrl('d') => {
                 if ed.buf.is_empty() {
-                    ed.finish();
+                    ed.finish(false);
                     return ReadResult::Eof;
                 }
                 if ed.pos < ed.buf.len() {

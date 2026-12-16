@@ -17,7 +17,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILTIN_NAMES: &[&str] = &[
     "exit", "echo", "type", "pwd", "cd", "ls", "dir", "alias", "unalias", "clear", "cls",
     "history", "fshrc", "trash", "neofetch", "bookmarks", "search", "helps", "source", "fsh",
-    "export", "unset", "jobs", "fg", "bg", "exec", "command", "umask", "wait",
+    "export", "unset", "jobs", "fg", "bg", "exec", "command", "umask", "wait", "open", "copy",
+    "clipboard",
 ];
 
 /// True when `name` is handled inside the shell process.
@@ -27,7 +28,7 @@ pub fn is_builtin(name: &str) -> bool {
         "exit" | "echo" | "type" | "pwd" | "cd" | "alias" | "unalias" | "clear" | "cls"
             | "source" | "fshrc" | "fsh" | "bookmarks" | "history" | "trash" | "neofetch"
             | "search" | "helps" | "export" | "unset" | "jobs" | "fg" | "bg" | "exec"
-            | "command" | "umask" | "wait"
+            | "command" | "umask" | "wait" | "open"
     )
 }
 
@@ -101,6 +102,7 @@ pub fn run(name: &str, args: &[String], sh: &mut Shell, out: &mut dyn Write) -> 
             0
         }
         "umask" => umask(args, out),
+        "open" => crate::desktop::open(args),
         "wait" => crate::executor::wait_jobs(args, sh),
         "command" => command_v(args, sh, out),
         // `exec` is run by the executor, which holds its redirects.

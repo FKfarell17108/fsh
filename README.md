@@ -12,7 +12,7 @@ This repository holds every implementation of FSH. They are the same shell, with
 
 | Edition | Folder | Version | Status |
 |---|---|---|---|
-| **Rust** | [`fsh-rust/`](fsh-rust/) | 3.4.0 | **Active.** The one to install and use. All features of the TypeScript edition, native binary. |
+| **Rust** | [`fsh-rust/`](fsh-rust/) | 3.5.0 | **Active.** The one to install and use. All features of the TypeScript edition, native binary. |
 | **TypeScript** | [`fsh-typescript/`](fsh-typescript/) | 2.2.1 | **Original (master).** Where every feature was first designed. Kept as the reference; no longer the daily shell. |
 | **C** | [`fsh-c/`](fsh-c/) | 0.1.0 | **Discontinued.** A partial port that was dropped in favour of Rust. Not complete; do not use it on files you care about. |
 

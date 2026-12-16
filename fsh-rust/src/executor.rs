@@ -808,6 +808,18 @@ fn run_job(stages: &[(Vec<String>, &Command)], background: bool, sh: &mut Shell)
             .map(|(name, value)| (name.clone(), expand_text(value, sh)))
             .collect();
 
+        // `copy` and `clipboard` are this shell, started as a small program.
+        let own: Vec<String>;
+        let argv = match argv[0].as_str() {
+            name @ ("copy" | "clipboard") => {
+                own = ["/proc/self/exe".to_string(), format!("--internal-{}", name)]
+                    .into_iter()
+                    .chain(argv[1..].iter().cloned())
+                    .collect();
+                &own
+            }
+            _ => argv,
+        };
         let launch = Launch { argv, envs, stdin, stdout, stderr };
         match spawn(launch, job_control.then_some((pgid, !background))) {
             Ok(pid) => {

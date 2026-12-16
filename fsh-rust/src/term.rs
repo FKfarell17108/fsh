@@ -209,6 +209,18 @@ pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < chars.len() {
+        // An OSC code (`ESC ] ... BEL` or `ESC ] ... ESC \`): the marks the
+        // prompt carries for the terminal. It takes no room on the screen.
+        if chars[i] == '\x1b' && chars.get(i + 1) == Some(&']') {
+            let mut j = i + 2;
+            while j < chars.len() && chars[j] != '\x07' && !(chars[j] == '\x1b' && chars.get(j + 1) == Some(&'\\')) {
+                j += 1;
+            }
+            if j < chars.len() {
+                i = if chars[j] == '\x07' { j + 1 } else { j + 2 };
+                continue;
+            }
+        }
         if chars[i] == '\x1b' && chars.get(i + 1) == Some(&'[') {
             let mut j = i + 2;
             while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == ';') {
@@ -233,5 +245,7 @@ mod tests {
     fn strips_colour_codes() {
         assert_eq!(strip_ansi("\x1b[31mred\x1b[0m x"), "red x");
         assert_eq!(strip_ansi("plain"), "plain");
+        assert_eq!(strip_ansi("\x1b]133;A\x07fsh > \x1b]133;B\x07x"), "fsh > x");
+        assert_eq!(strip_ansi("\x1b]9;9;C:\\x\x1b\\y"), "y");
     }
 }

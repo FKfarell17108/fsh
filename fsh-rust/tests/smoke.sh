@@ -153,6 +153,53 @@ check "exec not executable" 'exec ./two.txt; echo $?'               $'fsh: exec:
 check "exec bare"         'exec; echo still'                        'still'
 check "history piped"     'history | wc -l'                         '0'
 
+# --- open, copy, clipboard ---------------------------------------------------
+# Stand-ins take the place of the Windows programs, so nothing is opened on
+# the desktop and the real clipboard is left alone.
+expect() {
+    local name="$1" actual="$2" expected="$3"
+    if [ "$actual" == "$expected" ]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$name" "$expected" "$actual"
+    fi
+}
+stub="$HOME/stub"
+mkdir -p "$stub"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$HOME/opened.txt"\nexit 1\n' > "$stub/explorer.exe"
+printf '#!/bin/sh\ncat > "$HOME/clip.bin"\n' > "$stub/clip.exe"
+printf '#!/bin/sh\nprintf "\\357\\273\\277satu\\r\\ndua\\r\\n\\r\\n"\n' > "$stub/powershell.exe"
+chmod +x "$stub"/*.exe
+real_path="$PATH"
+export PATH="$stub:$PATH" WSL_DISTRO_NAME=TestDistro
+win_home="\\\\wsl.localhost\\TestDistro$(printf '%s' "$HOME" | tr / '\\')"
+
+if [ "$("$BIN" -c 'command -v explorer.exe')" != "$stub/explorer.exe" ]; then
+    fail=$((fail + 1))
+    echo "FAIL the stand-in programs are not the ones found; open/copy checks skipped"
+else
+    check "open folder"       'open sub; cat opened.txt'                "$win_home\\sub"
+    check "open here"         '> opened.txt; open; cat opened.txt'      "$win_home"
+    check "open address"      '> opened.txt; open "https://example.com/a?b=1&c=2"; cat opened.txt' 'https://example.com/a?b=1&c=2'
+    check "open drive path"   '> opened.txt; open /mnt; cat opened.txt' '\\wsl.localhost\TestDistro\mnt'
+    check "open missing"      'open nosuch_zz; echo $?'                 $'fsh: open: nosuch_zz: No such file or directory\n1'
+    check "open is builtin"   'type open'                               'open is a shell builtin'
+
+    check "copy from a pipe"  'printf "h\303\251llo\nx\n" | copy; echo $?' '0'
+    expect "copy is utf-16 with crlf" "$(iconv -f UTF-16 -t UTF-8 "$HOME/clip.bin" | od -An -tx1 | tr -d ' \n')" '68c3a96c6c6f0d0a78'
+    expect "copy starts with a byte order mark" "$(head -c 2 "$HOME/clip.bin" | od -An -tx1 | tr -d ' \n')" 'fffe'
+    check "copy a file"       'copy two.txt; echo $?'                   '0'
+    expect "copy file content" "$(iconv -f UTF-16 -t UTF-8 "$HOME/clip.bin" | od -An -c | tr -s ' ')" ' b \r \n a'
+    check "copy missing file" 'copy nosuch_zz; echo $?'                 $'fsh: copy: nosuch_zz: No such file or directory\n1'
+    check "copy mid pipeline" 'echo done | copy | wc -c'                '0'
+    check "clipboard"         'clipboard'                               $'satu\ndua'
+    check "clipboard piped"   'clipboard | wc -l'                       '2'
+    check "clipboard to file" 'clipboard > cb.txt; cat cb.txt'          $'satu\ndua'
+fi
+export PATH="$real_path"
+unset WSL_DISTRO_NAME
+
 check_code "wait status"  'sh -c "sleep 0.2; exit 3" & wait' 3
 check_code "wait nothing" 'wait' 0
 check_code "wait unknown" 'wait %9' 127

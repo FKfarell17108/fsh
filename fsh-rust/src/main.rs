@@ -11,6 +11,7 @@ mod env_sync;
 mod exec_cache;
 mod executor;
 mod file_ops;
+mod desktop;
 mod file_ops_log;
 mod fshrc;
 mod git_status;
@@ -103,13 +104,27 @@ fn handle_hotkey(hotkey: Hotkey, line: String, sh: &mut Shell) -> String {
 
 fn interactive_loop(sh: &mut Shell) {
     let mut prefill = String::new();
+    let marks = desktop::marks_enabled();
+    // Status of the command that ran since the last prompt, for its end mark.
+    let mut ran: Option<i32> = None;
 
     loop {
         executor::reap_background(sh);
         exec_cache::refresh_if_stale();
 
-        let prompt = prompt::build(sh.last_exit, sh.waited);
+        let mut prompt = prompt::build(sh.last_exit, sh.waited);
         sh.waited = std::time::Duration::ZERO;
+        if marks {
+            // Once per prompt: where the last command ended and which folder
+            // the shell is in. The start and end of the prompt travel with
+            // its text, because the line editor draws it again and again.
+            let mut note = ran.take().map(desktop::command_end).unwrap_or_default();
+            if let Ok(cwd) = std::env::current_dir() {
+                note.push_str(&desktop::folder_mark(&cwd));
+            }
+            print!("{}", note);
+            prompt = format!("{}{}{}", desktop::PROMPT_START, prompt, desktop::PROMPT_END);
+        }
         let result = line_editor::read_line(&prompt, sh, &prefill);
         prefill.clear();
 
@@ -135,6 +150,7 @@ fn interactive_loop(sh: &mut Shell) {
                     activity::log_event("command", &line, "");
                 }
                 run_line(&line, sh);
+                ran = Some(sh.last_exit);
                 if let Some(text) = sh.pending_prefill.take() {
                     prefill = text;
                 }
@@ -171,6 +187,13 @@ fn main() {
     if args.get(1).map(|a| a.as_str()) == Some("--version") {
         println!("fsh v{} (rust)", builtins::VERSION);
         return;
+    }
+    // `copy` and `clipboard` are the shell started again as a small program
+    // of its own, so that they can be a stage of a pipeline.
+    match args.get(1).map(|a| a.as_str()) {
+        Some("--internal-copy") => std::process::exit(desktop::copy_main(&args[2..])),
+        Some("--internal-clipboard") => std::process::exit(desktop::clipboard_main()),
+        _ => {}
     }
 
     let from_other_shell = env_sync::started_from_other_shell();

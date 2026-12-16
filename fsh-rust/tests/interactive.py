@@ -45,6 +45,9 @@ def main():
 
     env = dict(os.environ, HOME=home, SHELL="/bin/sh", TERM="xterm-256color")
     env.pop("NO_COLOR", None)
+    # A fixed name, so the folder reported to the terminal is known.
+    env["WSL_DISTRO_NAME"] = "TestDistro"
+    env.pop("FSH_NO_MARKS", None)
 
     pid, fd = pty.fork()
     if pid == 0:
@@ -70,8 +73,27 @@ def main():
         if absent is not None and absent in out:
             failures.append(f"{name}: did not expect {absent!r} in {out!r}")
 
-    read_available(fd, 1.0)  # banner and first prompt
+    first = read_available(fd, 1.0)  # banner and first prompt
+    # The prompt is marked for the terminal, and the folder is reported the
+    # way Windows names it.
+    win_home = "\\\\wsl.localhost\\TestDistro" + os.path.realpath(home).replace("/", "\\")
+    for name, text in [
+        ("prompt start mark", "\x1b]133;A\x07"),
+        ("prompt end mark", "\x1b]133;B\x07"),
+        ("folder reported", "\x1b]9;9;" + win_home + "\x1b\\"),
+    ]:
+        if text not in first:
+            failures.append(f"{name}: expected {text!r} in {first!r}")
+    if "\x1b]133;D" in first:
+        failures.append("a command end was marked before any command ran")
 
+    # A command is marked where its output starts and where it ended.
+    step("output start mark", b"echo marked\r", "\x1b]133;C\x07\r\r\nmarked\r\n")
+    step("command end status", b"false\r", "\x1b]133;D;1\x07")
+    step("command end mark", b"true\r", "\x1b]133;D;0\x07")
+    step("empty line is not a command", b"\r", "\x1b]133;A\x07", absent="\x1b]133;D")
+    step("folder follows cd", b"cd alpha_dir\r", "\x1b]9;9;" + win_home + "\\alpha_dir\x1b\\")
+    step("and back", b"cd ..\r", "\x1b]9;9;" + win_home + "\x1b\\")
     # Typing, cursor movement and insertion in the middle of the line.
     step("insert in middle", b"echo ac\x1b[Db\r", "\r\nabc\r\n")
     # Ctrl+A / Ctrl+E.

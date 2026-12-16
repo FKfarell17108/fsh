@@ -8,7 +8,8 @@ use std::path::PathBuf;
 const BUILTINS: &[&str] = &[
     "exit", "echo", "type", "pwd", "cd", "ls", "dir", "alias", "unalias", "clear", "history",
     "trash", "fsh", "fshrc", "neofetch", "bookmarks", "search", "helps", "source",
-    "export", "unset", "jobs", "fg", "bg", "exec", "command", "umask", "wait",
+    "export", "unset", "jobs", "fg", "bg", "exec", "command", "umask", "wait", "open", "copy",
+    "clipboard",
 ];
 
 /// What Tab completion needs to know about the end of the line.
