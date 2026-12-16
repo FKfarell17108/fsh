@@ -382,7 +382,7 @@ impl<'a> Editor<'a> {
             return Some(Hotkey::HistoryManager);
         }
 
-        let (candidates, partial) = completion::get_candidates(&line, self.sh);
+        let completion::Completion { candidates, partial, extends } = completion::complete(&line, self.sh);
         if candidates.is_empty() {
             return None;
         }
@@ -394,7 +394,7 @@ impl<'a> Editor<'a> {
         }
 
         let prefix = completion::common_prefix(&candidates);
-        if prefix.len() > partial.len() {
+        if extends && prefix.len() > partial.len() {
             self.set_line(&format!("{}{}", head, prefix));
             return None;
         }

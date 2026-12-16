@@ -381,6 +381,13 @@ fn z(args: &[String], out: &mut dyn Write) -> i32 {
         }
     }
 
+    // Tab completion puts the folder it found after the words that were typed.
+    if let Some(last) = args.last().filter(|a| args.len() > 1 && a.starts_with('/')) {
+        if Path::new(last).is_dir() {
+            return cd(&[last.clone()], out);
+        }
+    }
+
     match crate::dirs::find(args).first() {
         Some(path) => {
             let code = change_dir(path);

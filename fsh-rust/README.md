@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.7.0
+# FSH: Rust Edition v3.8.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 111 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 115 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -221,7 +221,7 @@ The Rust edition has every feature of the original. This is the summary; the per
 - **Activity log** (Ctrl+H): commands, file operations and trash actions, grouped, with detail view and delete.
 - **History manager** (Tab on an empty line): command history grouped by time.
 - **Bookmarks** (Ctrl+B): saved folders.
-- **Completion picker** (Tab): commands, subcommands and paths.
+- **Completion picker** (Tab): commands, subcommands, paths, git branches, known folders, jobs and variable names.
 - **Help** (`helps`): 300 entries in 28 sections.
 
 ### Prompt
@@ -241,6 +241,20 @@ The Rust edition has every feature of the original. This is the summary; the per
 ---
 
 ## Changelog
+
+### v3.8.0 - Completion
+
+- Tab knows what a command takes, instead of offering file names everywhere.
+- `git`: its commands (and the names you gave them with `git config alias.*`), then branches and tags for `checkout`, `switch`, `merge`, `rebase`, `branch`, `diff`, `log`, `show`, `reset`, `cherry-pick` and `tag`, remotes and branches for `push`, `pull` and `fetch`, and the actions of `stash` and `remote`. `main..fea` completes the name after the dots. When no branch is called what was typed, file names are offered as before. Git gets 1.5 s to answer.
+- `cd` and `rmdir` offer folders only.
+- `z`: the known folders that the letters stand for, most likely first (`z sh` + Tab gives `~/projects/shell`). With several matches the picker opens.
+- `fg`, `bg`, `wait` and `kill` offer the jobs of the shell (`%1`).
+- `$` + Tab completes a variable name anywhere on the line; `export` and `unset` do the same without the `$`.
+- `unalias` offers the aliases, `which` and `type` offer commands, `extract` offers archives and folders.
+- All of this also works behind `sudo`, `command`, `exec`, `nohup` and `time`, and through an alias (`gco` for `git checkout` completes branches).
+- 4 new unit tests and 18 new terminal-driven checks.
+
+---
 
 ### v3.7.0 - Archives
 

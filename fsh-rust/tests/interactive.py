@@ -50,6 +50,7 @@ def main():
     # A fixed name, so the folder reported to the terminal is known.
     env["WSL_DISTRO_NAME"] = "TestDistro"
     env.pop("FSH_NO_MARKS", None)
+    env["FSHT_UNIQUE_VAR"] = "var-value"
 
     pid, fd = pty.fork()
     if pid == 0:
@@ -212,7 +213,34 @@ def main():
         subprocess.run(["git", "init", "-q", "-b", "trunk", repo], check=True)
         step("git branch on the prompt", b"cd repo\r", "trunk")
         step("git change on the prompt", b"touch new-file\r", "\u2026")
+        # Tab after `git` completes its commands, then the branches.
+        me = ["-c", "user.name=t", "-c", "user.email=t@t.t"]
+        subprocess.run(["git", "-C", repo] + me + ["commit", "-q", "--allow-empty", "-m", "one"], check=True)
+        subprocess.run(["git", "-C", repo, "branch", "feature-zed"], check=True)
+        step("tab git commands in the picker", b"git che\t", "cherry-pick")
+        step("picker closed", b"\x1b", "che")
+        step("tab git command", b"c\t", "checkout")
+        step("tab git branch", b" feat\t", "feature-zed")
+        new_prompt("git ran with the branch", b"\r", "feature-zed")
         new_prompt("leaving the repository", b"cd ..\r", " > ", absent="trunk")
+    # Tab knows what a command takes. `cd`: folders only, so one match here.
+    new_prompt("tab cd folders only", b"cd alpha_\t../proj\r", "proj")
+    step("back home", b"cd ~\r", " > ")
+    # A variable name after `$`.
+    step("tab variable", b"echo $FSHT_UNI\t\r", "\r\nvar-value\r\n")
+    # `z`: the folder the letters stand for, also after an earlier word.
+    step("tab z finds a folder", b"z dee\t", "~/proj/deep-target")
+    new_prompt("tab z result", b"\r", "deep-target")
+    step("tab z second word", b"z oth pla\t", "~/other/place")
+    new_prompt("tab z second word result", b"\r", "place")
+    step("back home again", b"cd ~\r", " > ")
+    # The command after `sudo` is completed as a command.
+    step("tab after sudo", b"sudo unal\t", "unalias")
+    step("line dropped", b"\x03", " > ")
+    # Jobs for `kill`.
+    step("tab job", b"sleep 30 &\rkill %\t", "%1")
+    step("job killed", b"\r", " > ")
+    step("no job left", b"jobs\r", " > ", absent="Running")
     # A command another shell added to the history file must survive.
     with open(os.path.join(home, ".fsh_history"), "a") as f:
         f.write("5|echo from-another-shell\n")
