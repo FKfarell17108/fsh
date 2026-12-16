@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.5.0
+# FSH: Rust Edition v3.6.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 103 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 107 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -194,6 +194,7 @@ The Rust edition has every feature of the original. This is the summary; the per
 | `open` | Open a folder, file or web address with its desktop application (Explorer and Windows applications under WSL); without arguments, the current folder |
 | `copy` | Put what is piped in, or the files named, on the clipboard (`pwd \| copy`, `copy notes.txt`) |
 | `clipboard` | Print the text on the clipboard (`clipboard > notes.txt`) |
+| `z` | Jump to a folder visited before by a few letters of its name (`z fsh`, `z proj rust`); alone it shows the likely folders to pick from, `z -l` lists them |
 | `export` / `unset` | Set, list or remove environment variables |
 | `jobs`, `fg`, `bg` | List jobs; continue one in the foreground or background |
 | `kill %N` | End a job by its number |
@@ -232,11 +233,22 @@ The Rust edition has every feature of the original. This is the summary; the per
 - Ctrl+Y puts back the text last removed with Ctrl+U, Ctrl+K, Ctrl+W or Alt+D
 - Alt+. inserts the last word of the previous command; pressed again, of the one before
 - UTF-8 input and wrapping of long lines
+- Alt+Left and Alt+Right on an empty line go back and forward through the folders visited, like a browser; with text on the line they move by a word
 - The terminal is told which folder the shell is in (a duplicated tab or pane in Windows Terminal starts there) and where each prompt and command starts and ends; `FSH_NO_MARKS=1` turns this off
 
 ---
 
 ## Changelog
+
+### v3.6.0 - Folders
+
+- `z` jumps to a folder the shell has been in before: `z fsh` goes to the visited folder whose name holds `fsh`, choosing the one visited most and most lately. Several words must be found in the path in that order, the last one in the folder's own name (`z proj rust`). A word with a capital letter is matched exactly, otherwise case does not matter. Bookmarked folders are found too.
+- `z` alone opens a picker with the likely folders, `z -l words` lists the matches, and a real path (`z ..`, `z ~/x`) works as with `cd`.
+- Folders are learned from every change of folder at the prompt (`cd`, `z`, bookmarks, the file browser, search) and kept in `~/.fsh_dirs`. Scripts and `fsh -c` do not add to it; the home folder is left out.
+- Alt+Left and Alt+Right on an empty line go one folder back and forward again, for this session. Going somewhere new ends the forward list, as in a browser.
+- 4 new unit tests, 4 new smoke checks and 19 new terminal-driven checks.
+
+---
 
 ### v3.5.0 - Desktop
 
@@ -433,6 +445,7 @@ Same files and formats as the TypeScript edition.
 | `~/.fsh_bookmarks.json` | Bookmarked folders | - |
 | `~/.fshrc` | Config: aliases, environment variables | - |
 | `~/.fsh_neofetch` | Startup banner on/off | - |
+| `~/.fsh_dirs` | Folders visited, for `z` (Rust edition only) | 300 |
 | `~/.cache/fsh/login-env` | Cached login environment (Rust edition only) | - |
 
 ---

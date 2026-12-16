@@ -200,6 +200,11 @@ fi
 export PATH="$real_path"
 unset WSL_DISTRO_NAME
 
+check "z real path"       'z sub; pwd'                              "$HOME/sub"
+check "z no match"        'z nosuch_zz; echo $?'                    $'fsh: z: no match for: nosuch_zz\n1'
+check "z list empty"      'z -l; echo $?'                           '0'
+check "no tracking in a script" 'cd sub; cd ..; ls -a | grep -c fsh_dirs' '0'
+
 check_code "wait status"  'sh -c "sleep 0.2; exit 3" & wait' 3
 check_code "wait nothing" 'wait' 0
 check_code "wait unknown" 'wait %9' 127

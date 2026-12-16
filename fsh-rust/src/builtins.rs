@@ -18,7 +18,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "exit", "echo", "type", "pwd", "cd", "ls", "dir", "alias", "unalias", "clear", "cls",
     "history", "fshrc", "trash", "neofetch", "bookmarks", "search", "helps", "source", "fsh",
     "export", "unset", "jobs", "fg", "bg", "exec", "command", "umask", "wait", "open", "copy",
-    "clipboard",
+    "clipboard", "z",
 ];
 
 /// True when `name` is handled inside the shell process.
@@ -28,7 +28,7 @@ pub fn is_builtin(name: &str) -> bool {
         "exit" | "echo" | "type" | "pwd" | "cd" | "alias" | "unalias" | "clear" | "cls"
             | "source" | "fshrc" | "fsh" | "bookmarks" | "history" | "trash" | "neofetch"
             | "search" | "helps" | "export" | "unset" | "jobs" | "fg" | "bg" | "exec"
-            | "command" | "umask" | "wait" | "open"
+            | "command" | "umask" | "wait" | "open" | "z"
     )
 }
 
@@ -103,6 +103,7 @@ pub fn run(name: &str, args: &[String], sh: &mut Shell, out: &mut dyn Write) -> 
         }
         "umask" => umask(args, out),
         "open" => crate::desktop::open(args),
+        "z" => z(args, out),
         "wait" => crate::executor::wait_jobs(args, sh),
         "command" => command_v(args, sh, out),
         // `exec` is run by the executor, which holds its redirects.
@@ -282,6 +283,63 @@ fn cd(args: &[String], out: &mut dyn Write) -> i32 {
     change_dir(&target)
 }
 
+/// The `z` builtin: goes to a folder the shell has been in before, by a few
+/// letters of its name. `z` alone shows the likely folders to pick from,
+/// `z -l words` lists the matches, and a real path works as with `cd`.
+fn z(args: &[String], out: &mut dyn Write) -> i32 {
+    if args.first().map(|a| a.as_str()) == Some("-l") {
+        for path in crate::dirs::find(&args[1..]) {
+            let _ = writeln!(out, "{}", crate::util::homify(&path));
+        }
+        return 0;
+    }
+
+    if args.is_empty() {
+        let folders = crate::dirs::likely();
+        if !term::is_tty(libc::STDIN_FILENO) || !term::is_tty(libc::STDOUT_FILENO) {
+            for path in folders {
+                let _ = writeln!(out, "{}", crate::util::homify(&path));
+            }
+            return 0;
+        }
+        if folders.is_empty() {
+            eprintln!("fsh: z: no folders known yet; they are learned as you move around");
+            return 1;
+        }
+        let shown: Vec<String> = folders.iter().map(|p| crate::util::homify(p)).collect();
+        let _ = out.flush();
+        return match crate::picker::show(&shown) {
+            crate::picker::PickerResult::Selected(chosen) => {
+                let index = shown.iter().position(|s| *s == chosen).unwrap_or(0);
+                change_dir(&folders[index])
+            }
+            _ => 0,
+        };
+    }
+
+    // Something that is a folder as it stands is not looked up.
+    if args.len() == 1 {
+        let arg = args[0].as_str();
+        if arg == "-" || arg == "~" || resolve_path(arg).is_dir() {
+            return cd(args, out);
+        }
+    }
+
+    match crate::dirs::find(args).first() {
+        Some(path) => {
+            let code = change_dir(path);
+            if code == 0 {
+                let _ = writeln!(out, "{}", crate::util::homify(path));
+            }
+            code
+        }
+        None => {
+            eprintln!("fsh: z: no match for: {}", args.join(" "));
+            1
+        }
+    }
+}
+
 /// Changes the working directory and keeps PWD/OLDPWD in step. Returns the
 /// exit status.
 pub fn change_dir(target: &str) -> i32 {
@@ -289,10 +347,13 @@ pub fn change_dir(target: &str) -> i32 {
     match std::env::set_current_dir(target) {
         Ok(()) => {
             // Keep PWD/OLDPWD in step for programs that read them.
-            if let Some(prev) = previous {
+            if let Some(prev) = &previous {
                 std::env::set_var("OLDPWD", prev);
             }
             if let Ok(now) = std::env::current_dir() {
+                if let Some(prev) = &previous {
+                    crate::dirs::moved(&prev.to_string_lossy(), &now.to_string_lossy());
+                }
                 std::env::set_var("PWD", now);
             }
             0

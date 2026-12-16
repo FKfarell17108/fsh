@@ -39,6 +39,8 @@ def main():
     with open(os.path.join(home, ".fsh_history"), "w") as f:
         f.write("1|echo old-one\n2|echo old-two\n")
     os.mkdir(os.path.join(home, "alpha_dir"))
+    os.makedirs(os.path.join(home, "proj", "deep-target"))
+    os.makedirs(os.path.join(home, "other", "place"))
     open(os.path.join(home, "alpha_file.txt"), "w").close()
     open(os.path.join(home, "beta.txt"), "w").close()
     open(os.path.join(home, "sp ace (1).txt"), "w").close()
@@ -174,6 +176,26 @@ def main():
     # `history` in a pipe prints the commands as text.
     step("history as text", b"history | grep sugg-alpha\r", "  echo sugg-alpha one\r\n")
     step("history count", b"history 1 | cat\r", "  history 1 | cat\r\n")
+    # z: folders visited before are found by a few letters of their name.
+    here = os.path.basename(home)
+    step("visit folders", b"cd proj/deep-target\rcd ~\rcd other/place\rcd ~\r", " > ")
+    new_prompt("z jumps", b"z deep\r", "deep-target")
+    new_prompt("z with two words", b"z oth pla\r", "place")
+    step("z says where it went", b"z deep\r", "~/proj/deep-target\r\n")
+    step("z lists matches", b"z -l pla\r", "~/other/place\r\n")
+    step("z without a match", b"z nomatchzz\r", "fsh: z: no match for: nomatchzz")
+    new_prompt("z takes a real path", b"z ~/alpha_dir\r", "alpha_dir")
+    step("z alone opens a picker", b"z\r", "~/other/place")
+    new_prompt("picker cancelled", b"\x1b", "alpha_dir")
+    # Alt+Left and Alt+Right on an empty line walk the folders visited.
+    new_prompt("back one folder", b"\x1b[1;3D", "deep-target")
+    new_prompt("back another", b"\x1b[1;3D", "place")
+    new_prompt("forward again", b"\x1b[1;3C", "deep-target")
+    new_prompt("forward to the newest", b"\x1b[1;3C", "alpha_dir")
+    new_prompt("nothing further forward", b"\x1b[1;3C", "alpha_dir")
+    # With text on the line they move by a word, as before.
+    step("alt-left moves a word", b"echo ab\x1b[1;3Dx\r", "\r\nxab\r\n")
+    new_prompt("home again", b"cd ~\r", here)
     # The prompt shows the status of a failed command, and only then.
     step("status of a failed command", b"false\r", "\u2717 1")
     new_prompt("no status after success", b"true\r", " > ", absent="\u2717")
@@ -211,6 +233,13 @@ def main():
         failures.append(f"history file does not end with the last command: {history[-3:]!r}")
     if not any(line.endswith("|echo from-another-shell") for line in history):
         failures.append("a command added by another shell was lost from the history file")
+    with open(os.path.join(home, ".fsh_dirs")) as f:
+        visits = f.read().splitlines()
+    real = os.path.realpath(home)
+    if not any(line.endswith("|" + real + "/proj/deep-target") and int(line.split("|")[0]) >= 2 for line in visits):
+        failures.append(f"visits to a folder were not counted: {visits!r}")
+    if any(line.endswith("|" + real) for line in visits):
+        failures.append("the home folder was recorded as a visited folder")
     if any("hidden-cmd" in line for line in history):
         failures.append("a command typed with a leading space was saved to history")
     if any(line.endswith("|echo never") for line in history):

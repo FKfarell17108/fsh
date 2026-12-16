@@ -12,6 +12,7 @@ mod exec_cache;
 mod executor;
 mod file_ops;
 mod desktop;
+mod dirs;
 mod file_ops_log;
 mod fshrc;
 mod git_status;
@@ -92,6 +93,14 @@ fn handle_hotkey(hotkey: Hotkey, line: String, sh: &mut Shell) -> String {
             search::Outcome::Cancelled => line,
         },
         Hotkey::HistoryManager => open_history_manager(sh),
+        Hotkey::FolderBack => {
+            dirs::step(true);
+            line
+        }
+        Hotkey::FolderForward => {
+            dirs::step(false);
+            line
+        }
         Hotkey::Complete { candidates, partial } => match picker::show(&candidates) {
             PickerResult::Selected(chosen) => {
                 format!("{}{}", &line[..line.len() - partial.len()], chosen)
@@ -219,6 +228,7 @@ fn main() {
 
     if interactive {
         sh.job_control = term::init_job_control();
+        dirs::start_tracking();
         sh.history = history::load_and_compact();
         exec_cache::refresh_if_stale();
         if from_other_shell {

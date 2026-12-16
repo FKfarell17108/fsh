@@ -41,6 +41,10 @@ pub enum Hotkey {
     Search,
     /// Tab on an empty line.
     HistoryManager,
+    /// Alt+Left and Alt+Right on an empty line: the folder before, and
+    /// forward again.
+    FolderBack,
+    FolderForward,
     /// Tab with more than one completion.
     Complete { candidates: Vec<String>, partial: String },
 }
@@ -571,11 +575,13 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
                 }
                 None
             }
-            Key::WordLeft | Key::Alt('b') => {
+            Key::AltLeft if ed.buf.is_empty() => Some(Hotkey::FolderBack),
+            Key::AltRight if ed.buf.is_empty() => Some(Hotkey::FolderForward),
+            Key::WordLeft | Key::AltLeft | Key::Alt('b') => {
                 ed.pos = ed.word_left();
                 None
             }
-            Key::WordRight | Key::Alt('f') => {
+            Key::WordRight | Key::AltRight | Key::Alt('f') => {
                 if !ed.accept_suggestion(true) {
                     ed.pos = ed.word_right();
                 }

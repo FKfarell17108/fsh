@@ -26,6 +26,11 @@ pub enum Key {
     /// Ctrl or Alt with Left / Right.
     WordLeft,
     WordRight,
+    /// Alt+Left and Alt+Right. At the prompt they move by a word like the
+    /// Ctrl ones, except on an empty line, where they go back and forward
+    /// through the folders.
+    AltLeft,
+    AltRight,
     /// Ctrl or Alt with Delete.
     WordDelete,
     Esc,
@@ -100,6 +105,8 @@ fn read_csi() -> Key {
     match final_byte {
         b'A' => Key::Up,
         b'B' => Key::Down,
+        b'C' if params.ends_with(";3") => Key::AltRight,
+        b'D' if params.ends_with(";3") => Key::AltLeft,
         b'C' if word_mod => Key::WordRight,
         b'D' if word_mod => Key::WordLeft,
         b'C' => Key::Right,
