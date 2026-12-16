@@ -3,6 +3,7 @@
 mod activity;
 mod activity_view;
 mod aliases;
+mod archive;
 mod bookmarks;
 mod browser;
 mod builtins;

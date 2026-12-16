@@ -31,6 +31,10 @@ const DIR_SIZE_BUDGET: usize = 20_000;
 /// Longest the size of a folder may take to add up. The cursor waits for it,
 /// and a slow disk (a Windows drive under `/mnt`) can take seconds otherwise.
 const DIR_SIZE_TIME: Duration = Duration::from_millis(60);
+/// Longest the listing of a previewed archive may take, and how many of its
+/// names are shown.
+const ARCHIVE_LIST_TIME: Duration = Duration::from_millis(150);
+const ARCHIVE_LIST_MAX: usize = 500;
 /// Longest the listing of a previewed folder may take, for the same reason.
 const DIR_LIST_TIME: Duration = Duration::from_millis(120);
 const TAB_WIDTH: usize = 4;
@@ -398,6 +402,19 @@ fn build(full_path: &str) -> Content {
         modified: local_date_hm(modified_ms),
         ext: util::ext_of(full_path),
     };
+
+    // An archive shows what is in it. Listing a big compressed one means
+    // reading all of it, so it is given a short time and no more.
+    if stat.is_file() && crate::archive::is_archive(&util::base_name(full_path)) {
+        if let Some(names) = crate::archive::list(full_path, ARCHIVE_LIST_TIME) {
+            let total = names.len();
+            let mut lines: Vec<String> = names.into_iter().take(ARCHIVE_LIST_MAX).map(|n| clean_line(&n)).collect();
+            if total > ARCHIVE_LIST_MAX {
+                lines.push(format!("… and {} more", total - ARCHIVE_LIST_MAX));
+            }
+            return Content::Text { lines, meta };
+        }
+    }
 
     if !stat.is_file() || stat.len() > MAX_TEXT_BYTES {
         return Content::Binary { meta };

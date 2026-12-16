@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.6.0
+# FSH: Rust Edition v3.7.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 107 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 111 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -194,6 +194,8 @@ The Rust edition has every feature of the original. This is the summary; the per
 | `open` | Open a folder, file or web address with its desktop application (Explorer and Windows applications under WSL); without arguments, the current folder |
 | `copy` | Put what is piped in, or the files named, on the clipboard (`pwd \| copy`, `copy notes.txt`) |
 | `clipboard` | Print the text on the clipboard (`clipboard > notes.txt`) |
+| `extract` | Unpack archives into the current folder, each under a new name (`extract photos.zip src.tar.gz`) |
+| `archive` | Pack files and folders into a new archive; the ending of the name decides the format (`archive site.zip index.html img`) |
 | `z` | Jump to a folder visited before by a few letters of its name (`z fsh`, `z proj rust`); alone it shows the likely folders to pick from, `z -l` lists them |
 | `export` / `unset` | Set, list or remove environment variables |
 | `jobs`, `fg`, `bg` | List jobs; continue one in the foreground or background |
@@ -239,6 +241,19 @@ The Rust edition has every feature of the original. This is the summary; the per
 ---
 
 ## Changelog
+
+### v3.7.0 - Archives
+
+- File browser: `Z` packs the selection, or the item under the cursor, into an archive. A name is asked for, with `<name>.zip` filled in; the ending decides the format (`.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.7z`).
+- File browser: `E` on an archive unpacks it next to itself. An archive that holds one file or folder gives that file or folder; anything else goes into a new folder named after the archive. Nothing that is already there is written over: a taken name gets ` (1)` added.
+- Both are in the key hints at the bottom of the browser, next to New Folder and New File (`E` only while the cursor is on an archive). They show their progress in the status line, and stop when Esc is pressed, leaving nothing half-made behind.
+- Preview: an archive shows the list of what is in it (`.zip` and the `.tar` kinds), within a time limit of 150 ms.
+- `extract` and `archive` do the same from the prompt.
+- The work is done by `zip`, `unzip` and `tar`, and by `7z` or `unrar` for `.7z` and `.rar` when one of them is installed; when it is not, the message names the package to install. A `.rar` can be unpacked but not made.
+- Both actions are recorded in the activity log.
+- 4 new unit tests, 12 new smoke checks and 21 new terminal-driven checks.
+
+---
 
 ### v3.6.0 - Folders
 

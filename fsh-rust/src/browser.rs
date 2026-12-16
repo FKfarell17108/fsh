@@ -15,6 +15,7 @@
 //! - Search scans the tree once per search, not once per keystroke.
 //! - Long names are cut to the cell, so columns stay aligned.
 
+use crate::archive;
 use crate::bookmarks;
 use crate::file_ops::{self, ClipItem, Clipboard};
 use crate::file_ops_log;
@@ -809,6 +810,12 @@ impl Browser {
             if self.mode == Mode::Ls {
                 parts.push(Browser::key_hint("T", " New File"));
             }
+            // The archive keys sit with the other keys that make something.
+            // Extract is offered only where it applies.
+            parts.push(Browser::key_hint("Z", " Zip"));
+            if self.cursor().is_some_and(|e| !e.is_dir && archive::is_archive(&e.name)) {
+                parts.push(Browser::key_hint("E", " Extract"));
+            }
             parts.push(format!(
                 "{}{}",
                 Browser::key_hint("S", " Sort: "),
@@ -1303,6 +1310,89 @@ impl Browser {
         self.full_redraw();
     }
 
+    /// True when Esc or Ctrl+C was pressed since the last look. Asked while
+    /// an archive is being written or unpacked.
+    fn cancel_pressed() -> bool {
+        matches!(read_key_timeout(0), Some(Key::Esc | Key::Ctrl('c')))
+    }
+
+    /// Z: packs the selection, or the entry under the cursor, into an
+    /// archive in this folder. The name asked for decides the format.
+    fn archive(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let stem = match targets.as_slice() {
+            [one] => util::base_name(&one.name),
+            _ => util::base_name(&self.dir),
+        };
+        let stem = if stem.is_empty() { "archive".to_string() } else { stem };
+        let suggested = util::base_name(&file_ops::unique_dest(&self.dir, &format!("{}.zip", stem)));
+        let hint = [dim("  ending sets the format: .zip .tar.gz .7z")];
+        let answer = tui::popup_input("Archive as:", Some(&suggested), &hint, &mut |_| self.render());
+        let Some(name) = answer.filter(|n| !n.is_empty()) else {
+            self.full_redraw();
+            return;
+        };
+        if name.contains('/') {
+            self.show_status("  the archive is made in this folder: give a name, not a path", true);
+            self.full_redraw();
+            return;
+        }
+
+        let names: Vec<String> = targets.iter().map(|t| t.name.clone()).collect();
+        self.full_redraw();
+        self.show_status("  Archiving…  (Esc cancels)", false);
+        let dest = self.full(&name);
+        match archive::create(&dest, &self.dir, &names, &mut Self::cancel_pressed) {
+            Ok(()) => {
+                let count = names.len();
+                crate::activity::log_event("archive", &name, &format!("{} item{}", count, if count > 1 { "s" } else { "" }));
+                self.selected.clear();
+                self.leave_search();
+                self.reload(Keep::Name(name.clone()));
+                self.show_status(
+                    &format!("  Archived: {} item{}  →  {}", count, if count > 1 { "s" } else { "" }, name),
+                    false,
+                );
+            }
+            Err(e) => self.show_status(&format!("  Archive: {}", e), true),
+        }
+        self.full_redraw();
+    }
+
+    /// E: unpacks the archive under the cursor next to it, into a new name.
+    fn extract(&mut self) {
+        let Some(entry) = self.cursor().cloned() else {
+            return;
+        };
+        if entry.is_dir || !archive::is_archive(&entry.name) {
+            self.show_status("  Extract: not an archive", true);
+            return;
+        }
+        let full = self.full(&entry.name);
+        let parent = util::parent_of(&full);
+        self.show_status("  Extracting…  (Esc cancels)", false);
+        match archive::extract(&full, &parent, &mut Self::cancel_pressed) {
+            Ok(made) => {
+                let slash = if std::path::Path::new(&join_path(&parent, &made)).is_dir() { "/" } else { "" };
+                let from = util::base_name(&entry.name);
+                crate::activity::log_event("extract", &from, &format!("→ {}{}", made, slash));
+                // In search results the entry keeps its directory part.
+                let listed = match entry.name.rfind('/') {
+                    Some(idx) => format!("{}/{}", &entry.name[..idx], made),
+                    None => made.clone(),
+                };
+                self.selected.clear();
+                self.reload(Keep::Name(listed));
+                self.show_status(&format!("  Extracted: {}  →  {}{}", from, made, slash), false);
+            }
+            Err(e) => self.show_status(&format!("  Extract: {}", e), true),
+        }
+        self.full_redraw();
+    }
+
     /// Asks for a name and creates a folder or an empty file with it.
     fn create(&mut self, folder: bool) {
         let label = if folder { "New folder:" } else { "New file:" };
@@ -1589,6 +1679,8 @@ impl Browser {
             Key::Char('x') => self.set_clipboard(true),
             Key::Char('v') => self.paste(),
             Key::Char('r') => self.rename(),
+            Key::Char('z') | Key::Char('Z') => self.archive(),
+            Key::Char('e') | Key::Char('E') => self.extract(),
             Key::Char('m') => self.move_init(),
             Key::Char('.') => self.toggle_hidden(),
             Key::Char('d') | Key::Char('D') => {

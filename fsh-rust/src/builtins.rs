@@ -18,7 +18,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "exit", "echo", "type", "pwd", "cd", "ls", "dir", "alias", "unalias", "clear", "cls",
     "history", "fshrc", "trash", "neofetch", "bookmarks", "search", "helps", "source", "fsh",
     "export", "unset", "jobs", "fg", "bg", "exec", "command", "umask", "wait", "open", "copy",
-    "clipboard", "z",
+    "clipboard", "z", "extract", "archive",
 ];
 
 /// True when `name` is handled inside the shell process.
@@ -28,7 +28,7 @@ pub fn is_builtin(name: &str) -> bool {
         "exit" | "echo" | "type" | "pwd" | "cd" | "alias" | "unalias" | "clear" | "cls"
             | "source" | "fshrc" | "fsh" | "bookmarks" | "history" | "trash" | "neofetch"
             | "search" | "helps" | "export" | "unset" | "jobs" | "fg" | "bg" | "exec"
-            | "command" | "umask" | "wait" | "open" | "z"
+            | "command" | "umask" | "wait" | "open" | "z" | "extract" | "archive"
     )
 }
 
@@ -104,6 +104,8 @@ pub fn run(name: &str, args: &[String], sh: &mut Shell, out: &mut dyn Write) -> 
         "umask" => umask(args, out),
         "open" => crate::desktop::open(args),
         "z" => z(args, out),
+        "extract" => extract(args, out),
+        "archive" => archive(args, out),
         "wait" => crate::executor::wait_jobs(args, sh),
         "command" => command_v(args, sh, out),
         // `exec` is run by the executor, which holds its redirects.
@@ -281,6 +283,60 @@ fn cd(args: &[String], out: &mut dyn Write) -> i32 {
     }
 
     change_dir(&target)
+}
+
+/// `extract a.zip b.tar.gz`: unpacks each archive into the current folder,
+/// under a new name, never over something that is there.
+fn extract(args: &[String], out: &mut dyn Write) -> i32 {
+    if args.is_empty() {
+        eprintln!("fsh: extract: usage: extract ARCHIVE...");
+        return 2;
+    }
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).to_string_lossy().into_owned();
+    let mut code = 0;
+    for arg in args {
+        let full = resolve_path(arg).to_string_lossy().into_owned();
+        match crate::archive::extract(&full, &here, &mut || false) {
+            Ok(made) => {
+                let slash = if Path::new(&here).join(&made).is_dir() { "/" } else { "" };
+                crate::activity::log_event("extract", &crate::util::base_name(arg), &format!("→ {}{}", made, slash));
+                let _ = writeln!(out, "Extracted: {}  →  {}{}", arg, made, slash);
+            }
+            Err(e) => {
+                eprintln!("fsh: extract: {}", e);
+                code = 1;
+            }
+        }
+    }
+    code
+}
+
+/// `archive out.zip a b`: packs files and folders into a new archive. The
+/// ending of the name decides the format.
+fn archive(args: &[String], out: &mut dyn Write) -> i32 {
+    let Some((dest, items)) = args.split_first().filter(|(_, items)| !items.is_empty()) else {
+        eprintln!("fsh: archive: usage: archive NAME.zip FILE...  (also .tar.gz, .tar.xz, .7z)");
+        return 2;
+    };
+    if let Some(gone) = items.iter().find(|item| !crate::util::path_exists(item)) {
+        eprintln!("fsh: archive: {}: No such file or directory", gone);
+        return 1;
+    }
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).to_string_lossy().into_owned();
+    let full = resolve_path(dest).to_string_lossy().into_owned();
+    match crate::archive::create(&full, &here, items, &mut || false) {
+        Ok(()) => {
+            let count = items.len();
+            let plural = if count > 1 { "s" } else { "" };
+            crate::activity::log_event("archive", &crate::util::base_name(dest), &format!("{} item{}", count, plural));
+            let _ = writeln!(out, "Archived: {} item{}  →  {}", count, plural, dest);
+            0
+        }
+        Err(e) => {
+            eprintln!("fsh: archive: {}", e);
+            1
+        }
+    }
 }
 
 /// The `z` builtin: goes to a folder the shell has been in before, by a few

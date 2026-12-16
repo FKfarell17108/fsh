@@ -200,6 +200,18 @@ fi
 export PATH="$real_path"
 unset WSL_DISTRO_NAME
 
+check "archive zip"       'mkdir -p ar/d; echo x > ar/d/f.txt; cd ar; archive d.zip d; ls' $'Archived: 1 item  \u2192  d.zip\nd\nd.zip'
+check "extract zip"       'cd ar; extract d.zip; cat "d (1)/f.txt"'  $'Extracted: d.zip  \u2192  d (1)/\nx'
+check "archive tar.gz"    'cd ar; archive t.tar.gz d d.zip; tar -tzf t.tar.gz | wc -l' $'Archived: 2 items  \u2192  t.tar.gz\n3'
+check "extract tar.gz"    'cd ar; extract t.tar.gz; ls t'            $'Extracted: t.tar.gz  \u2192  t/\nd\nd.zip'
+check "extract elsewhere" 'mkdir -p ar2; cd ar2; extract ../ar/d.zip; ls' $'Extracted: ../ar/d.zip  \u2192  d/\nd'
+check "archive exists"    'cd ar; archive d.zip d; echo $?'          $'fsh: archive: \'d.zip\' already exists\n1'
+check "archive missing"   'archive q.zip nosuch_zz; echo $?'         $'fsh: archive: nosuch_zz: No such file or directory\n1'
+check "archive bad name"  'cd ar; archive q.txt d; echo $?'          $'fsh: archive: q.txt: not an archive name (try .zip or .tar.gz)\n1'
+check "archive usage"     'archive only.zip; echo $?'                $'fsh: archive: usage: archive NAME.zip FILE...  (also .tar.gz, .tar.xz, .7z)\n2'
+check "extract not one"   'extract two.txt; echo $?'                 $'fsh: extract: two.txt: not an archive\n1'
+check "extract missing"   'extract nosuch_zz.zip; echo $?'           $'fsh: extract: nosuch_zz.zip: No such file\n1'
+check "extract broken"    'echo junk > ar/bad.zip; cd ar; extract bad.zip >/dev/null 2>&1; echo $?; ls -a | grep -c fsh-extract' $'1\n0'
 check "z real path"       'z sub; pwd'                              "$HOME/sub"
 check "z no match"        'z nosuch_zz; echo $?'                    $'fsh: z: no match for: nosuch_zz\n1'
 check "z list empty"      'z -l; echo $?'                           '0'

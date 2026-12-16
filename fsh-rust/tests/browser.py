@@ -246,6 +246,33 @@ def main():
     check("dir move did not happen", exists("beta", "gamma") and not exists("gamma"))
     step("dir quit", b"\x03")
 
+    # --- archives: Z packs, E unpacks, the preview lists ---------------------
+    step("archive folder",
+         f"cd {work}; mkdir arc; cd arc; mkdir docs; echo alpha > docs/a.txt; echo beta > b.txt\r".encode())
+    step("ls for archives", b"ls\r", ["docs/", "b.txt", "[Z] Zip"], absent="[E] Extract")
+    step("zip asks for a name", HOME_KEY + b"z", ["ARCHIVE AS:", "docs.zip", ".tar.gz"])
+    step("zip made", b"\r", ["Archived: 1 item", "docs.zip", "docs/a.txt"])
+    check("docs.zip was not made", exists("arc", "docs.zip"))
+    # Once the status message has gone the key hints are back, now with
+    # Extract because the cursor is on an archive.
+    time.sleep(2.3)
+    step("extract is offered on an archive", b"", "[E] Extract")
+    step("extract", b"e", ["Extracted: docs.zip", "docs (1)/"])
+    check("docs.zip was not unpacked beside the folder",
+          exists("arc", "docs (1)", "a.txt") and exists("arc", "docs", "a.txt"))
+    step("zip cancelled", b"z" + ESC, "Navigate")
+    check("a cancelled zip made a file", not exists("arc", "docs (1).zip") and not exists("arc", "docs (2).zip"))
+    step("zip everything as tar.gz", b"az" + b"\x7f" * 30 + b"all.tar.gz\r", ["Archived: 4 items", "all.tar.gz"])
+    check("all.tar.gz was not made", exists("arc", "all.tar.gz"))
+    step("extract the tar.gz", b"e", ["Extracted: all.tar.gz", "all/"])
+    check("all.tar.gz was not unpacked", exists("arc", "all", "b.txt") and exists("arc", "all", "docs", "a.txt"))
+    step("extract on a folder", HOME_KEY + b"e", "not an archive")
+    step("zip with a wrong ending", HOME_KEY + b"z" + b"\x7f" * 30 + b"plain.txt\r", "not an archive name")
+    check("a wrong ending made a file", not exists("arc", "plain.txt"))
+    step("archives quit", b"\x03")
+    check("unpacking left a work folder behind",
+          not any(n.startswith(".fsh-extract") for n in os.listdir(os.path.join(work, "arc"))))
+
     os.write(fd, b"\x04")
     time.sleep(0.3)
 
@@ -254,7 +281,7 @@ def main():
             kinds = {e["kind"] for e in json.load(f)}
     except (OSError, ValueError):
         kinds = set()
-    for kind in ("copy", "move", "rename", "trash"):
+    for kind in ("copy", "move", "rename", "trash", "archive", "extract"):
         check(f"no {kind!r} event in the activity log", kind in kinds)
 
     if failures:
