@@ -100,6 +100,7 @@ const HELP_DATA: &[Help] = &[
     I("R", "rename item at cursor with an inline text input"),
     I("M", "move mode — navigate to destination, press Y to confirm"),
     I("Z", "zip — pack the selection (or the item at the cursor) into an archive; the name decides the format"),
+    I("W", "open with: terminal editors and desktop apps (VS Code, Zed, Notepad, default app); works on folders too"),
     I("E  (on archive)", "extract the archive at the cursor into a new folder next to it"),
     I("D", "move selected item(s) to trash (asks before trashing)"),
     I("N", "create new folder with inline text input"),

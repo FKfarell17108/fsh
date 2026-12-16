@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 /// Name of the WSL distribution, when running under WSL.
-fn wsl_distro() -> Option<String> {
+pub fn wsl_distro() -> Option<String> {
     std::env::var("WSL_DISTRO_NAME").ok().filter(|name| !name.is_empty())
 }
 
@@ -96,6 +96,15 @@ fn helper(name: &str, fallback: &str) -> Option<PathBuf> {
 
 fn explorer() -> Option<PathBuf> {
     helper("explorer.exe", "/mnt/c/Windows/explorer.exe")
+}
+
+/// The program that opens something with the application the desktop uses
+/// for it: Explorer under WSL, `xdg-open` elsewhere.
+pub fn opener() -> Option<PathBuf> {
+    match wsl_distro() {
+        Some(_) => explorer(),
+        None => helper("xdg-open", ""),
+    }
 }
 
 fn clip_exe() -> Option<PathBuf> {

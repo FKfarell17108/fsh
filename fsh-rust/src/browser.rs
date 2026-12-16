@@ -16,6 +16,7 @@
 //! - Long names are cut to the cell, so columns stay aligned.
 
 use crate::archive;
+use crate::openwith;
 use crate::bookmarks;
 use crate::file_ops::{self, ClipItem, Clipboard};
 use crate::file_ops_log;
@@ -813,6 +814,7 @@ impl Browser {
             // The archive keys sit with the other keys that make something.
             // Extract is offered only where it applies.
             parts.push(Browser::key_hint("Z", " Zip"));
+            parts.push(Browser::key_hint("W", " Open with"));
             if self.cursor().is_some_and(|e| !e.is_dir && archive::is_archive(&e.name)) {
                 parts.push(Browser::key_hint("E", " Extract"));
             }
@@ -1067,21 +1069,51 @@ impl Browser {
     fn open_file(&mut self, full: &str) -> Option<Outcome> {
         let ext = util::ext_of(full);
         if preview::is_image_ext(&ext) {
-            if !preview::open_image(full) {
-                self.show_status("  cannot show image: feh is not installed", true);
+            self.show_image(full);
+            return None;
+        }
+        // What no editor can show goes to the application the desktop uses
+        // for it.
+        if preview::is_video_ext(&ext) || preview::is_document_ext(&ext) {
+            let kind = if preview::is_video_ext(&ext) { "video" } else { "document" };
+            if !self.open_with_default(full) {
+                self.unsupported_popup(kind);
             }
             return None;
         }
-        if preview::is_video_ext(&ext) {
-            self.video_popup();
-            return None;
-        }
-        self.pick_editor(full)
+        self.open_with(full, false)
     }
 
-    fn video_popup(&mut self) {
-        let msg = "Opening video files is not yet supported.";
-        let header = " Video Not Supported ";
+    /// Opens `path` with the application the desktop uses for it. False
+    /// when there is no such thing here.
+    fn open_with_default(&mut self, path: &str) -> bool {
+        let Some(app) = openwith::desktop_apps().into_iter().find(|a| a.how == openwith::How::Default) else {
+            return false;
+        };
+        match openwith::launch(&app, path) {
+            Ok(()) => {
+                self.show_status(&format!("  Opened in {}: {}", app.name, util::base_name(path)), false);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Shows an image with the image viewer of the desktop, like any other
+    /// file no editor can show. feh is used only where there is no desktop
+    /// to ask.
+    fn show_image(&mut self, path: &str) {
+        if self.open_with_default(path) {
+            return;
+        }
+        if let Err(reason) = preview::open_image(path) {
+            self.show_status(&format!("  cannot show image: {}", reason), true);
+        }
+    }
+
+    fn unsupported_popup(&mut self, kind: &str) {
+        let msg = format!("Opening {} files is not yet supported.", kind);
+        let header = " Not Supported ";
         let hint = "  Press any key to dismiss  ";
         loop {
             self.render();
@@ -1092,7 +1124,7 @@ impl Browser {
                 at(y + 1, centred(x, popup_w, header.len())),
                 sty("1;33", header),
                 at(y + 3, centred(x, popup_w, msg.len())),
-                sty("37", msg),
+                sty("37", &msg),
                 at(y + 5, centred(x, popup_w, hint.len())),
                 dim(hint)
             ));
@@ -1104,57 +1136,107 @@ impl Browser {
         self.full_redraw();
     }
 
-    fn pick_editor(&mut self, file: &str) -> Option<Outcome> {
-        let editors = installed_editors();
-        let open = |editor: &str| Some(Outcome::Open { editor: editor.to_string(), file: file.to_string() });
-        match editors.len() {
-            0 => {
-                self.show_status("  no editors found", true);
-                return None;
-            }
-            1 => return open(&editors[0]),
-            _ => {}
+    /// The "Open with" popup: the editors that run in the terminal on one
+    /// row, the desktop applications on the next. A folder is offered only
+    /// what can open a folder. The application chosen last time starts
+    /// highlighted.
+    fn open_with(&mut self, path: &str, folder: bool) -> Option<Outcome> {
+        let mut rows: Vec<(&str, Vec<openwith::App>)> = Vec::new();
+        if !folder {
+            rows.push(("Terminal", openwith::terminal_apps()));
+        }
+        let mut desktop = openwith::desktop_apps();
+        desktop.retain(|app| !folder || app.folders);
+        rows.push(("Desktop", desktop));
+        rows.retain(|(_, apps)| !apps.is_empty());
+
+        let total: usize = rows.iter().map(|(_, apps)| apps.len()).sum();
+        if total == 0 {
+            self.show_status(if folder { "  nothing found that opens a folder" } else { "  no editors found" }, true);
+            return None;
         }
 
-        let mut sel = 0;
-        let cell = editors.iter().map(|e| e.len()).max().unwrap_or(0) + 4;
-        let header = " CHOOSE EDITOR ";
-        loop {
-            self.render();
-            let popup_w = (editors.len() * (cell + 1)).max(50).min(tui::cols().saturating_sub(10)).max(10);
-            let (y, x) = draw_box(popup_w, 7);
-            let line: String = editors
-                .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    let label = format!("  {}  ", name);
-                    format!("{} ", sty(if i == sel { ACTIVE } else { "36" }, &label))
-                })
-                .collect();
-            let file_label = tui::truncate(&format!("File: {}", util::base_name(file)), popup_w.saturating_sub(4));
-            tui::w(&format!(
-                "{}{}{}{}{}{}",
-                at(y + 1, centred(x, popup_w, header.len())),
-                sty("1;37", header),
-                at(y + 3, centred(x, popup_w, tui::visible_len(&line))),
-                line,
-                at(y + 5, centred(x, popup_w, tui::text_width(&file_label))),
-                dim(&file_label)
-            ));
-
-            match read_key() {
-                Key::Ctrl('c') | Key::Eof => return Some(Outcome::Quit),
-                Key::Esc => {
-                    self.full_redraw();
-                    return None;
+        let (mut row, mut col) = (0, 0);
+        if let Some(last) = openwith::last_choice(folder) {
+            for (r, (_, apps)) in rows.iter().enumerate() {
+                if let Some(c) = apps.iter().position(|app| app.name == last) {
+                    (row, col) = (r, c);
                 }
-                Key::Enter => return open(&editors[sel]),
-                Key::Right => sel = (sel + 1).min(editors.len() - 1),
-                Key::Left => sel = sel.saturating_sub(1),
-                Key::Resize => tui::clear_screen(),
-                _ => {}
             }
         }
+
+        if total > 1 {
+            let header = " OPEN WITH ";
+            let label_w = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0) + 2;
+            loop {
+                self.render();
+                let lines: Vec<String> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(r, (label, apps))| {
+                        let mut line = dim(&tui::pad_end(label, label_w));
+                        for (c, app) in apps.iter().enumerate() {
+                            let active = r == row && c == col;
+                            let name = format!(" {} ", openwith::label(app, folder));
+                            line.push_str(&format!("{} ", sty(if active { ACTIVE } else { "36" }, &name)));
+                        }
+                        line
+                    })
+                    .collect();
+                let widest = lines.iter().map(|l| tui::visible_len(l)).max().unwrap_or(0);
+                let popup_w = (widest + 6).max(50).min(tui::cols().saturating_sub(4)).max(10);
+                let (y, x) = draw_box(popup_w, rows.len() + 6);
+                let kind = if folder { "Folder" } else { "File" };
+                let target = tui::truncate(&format!("{}: {}", kind, util::base_name(path)), popup_w.saturating_sub(4));
+                let mut out = format!("{}{}", at(y + 1, centred(x, popup_w, header.len())), sty("1;37", header));
+                for (r, line) in lines.iter().enumerate() {
+                    out.push_str(&format!("{}{}", at(y + 3 + r, centred(x, popup_w, widest)), line));
+                }
+                out.push_str(&format!(
+                    "{}{}",
+                    at(y + 4 + rows.len(), centred(x, popup_w, tui::text_width(&target))),
+                    dim(&target)
+                ));
+                tui::w(&out);
+
+                match read_key() {
+                    Key::Ctrl('c') | Key::Eof => return Some(Outcome::Quit),
+                    Key::Esc => {
+                        self.full_redraw();
+                        return None;
+                    }
+                    Key::Enter => break,
+                    Key::Right => col = (col + 1).min(rows[row].1.len() - 1),
+                    Key::Left => col = col.saturating_sub(1),
+                    Key::Down | Key::Up => {
+                        row = if row + 1 < rows.len() { row + 1 } else { 0 };
+                        col = col.min(rows[row].1.len() - 1);
+                    }
+                    Key::Resize => tui::clear_screen(),
+                    _ => {}
+                }
+            }
+        }
+
+        let app = rows[row].1[col].clone();
+        openwith::remember_choice(folder, &app.name);
+        if app.how == openwith::How::Terminal {
+            return Some(Outcome::Open { editor: app.program, file: path.to_string() });
+        }
+        self.full_redraw();
+        let shown = openwith::label(&app, folder).to_string();
+        match openwith::launch(&app, path) {
+            Ok(()) => self.show_status(&format!("  Opened in {}: {}", shown, util::base_name(path)), false),
+            Err(e) => self.show_status(&format!("  {}: {}", shown, e), true),
+        }
+        None
+    }
+
+    /// `W`: the popup for whatever the cursor is on, a file or a folder.
+    fn open_with_cursor(&mut self) -> Option<Outcome> {
+        let entry = self.cursor().cloned()?;
+        let full = self.full(&entry.name);
+        self.open_with(&full, entry.is_dir)
     }
 
     // ----- file operations -------------------------------------------------
@@ -1635,9 +1717,7 @@ impl Browser {
                     self.enter_browse();
                 } else if self.pv.is_image() {
                     let path = self.pv.path.clone();
-                    if !preview::open_image(&path) {
-                        self.show_status("  cannot show image: feh is not installed", true);
-                    }
+                    self.show_image(&path);
                 } else if self.pv.is_text() {
                     self.preview_mode = true;
                     let body_h = self.pv_body_h();
@@ -1681,6 +1761,11 @@ impl Browser {
             Key::Char('r') => self.rename(),
             Key::Char('z') | Key::Char('Z') => self.archive(),
             Key::Char('e') | Key::Char('E') => self.extract(),
+            Key::Char('w') | Key::Char('W') => {
+                if let Some(outcome) = self.open_with_cursor() {
+                    return Some(outcome);
+                }
+            }
             Key::Char('m') => self.move_init(),
             Key::Char('.') => self.toggle_hidden(),
             Key::Char('d') | Key::Char('D') => {

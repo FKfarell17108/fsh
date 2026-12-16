@@ -67,7 +67,33 @@ def main():
         f.write(f'#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "{marker}"\n')
     os.chmod(editor, os.stat(editor).st_mode | stat.S_IXUSR)
 
+    # Stand-ins for the desktop applications, so that nothing of the real
+    # desktop is started: a Windows drive of our own with Zed and Notepad on
+    # it, an application the user added, and Explorer.
+    drive = os.path.join(home, "windrive")
+    app_log = {}
+
+    def stand_in(name, *where):
+        path = os.path.join(*where)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        app_log[name] = os.path.join(home, name + "-called")
+        with open(path, "w") as f:
+            f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{app_log[name]}"\n')
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    stand_in("zed", drive, "Users", "tester", "AppData", "Local", "Programs", "Zed", "bin", "zed")
+    stand_in("notepad", drive, "Windows", "System32", "notepad.exe")
+    stand_in("explorer", fake_bin, "explorer.exe")
+    mine = stand_in("mine", home, "apps", "mine")
+
     env = dict(os.environ, HOME=home, SHELL="/bin/sh", TERM="xterm-256color")
+    env["WSL_DISTRO_NAME"] = "TestDistro"
+    env["FSH_WINDOWS_DRIVE"] = drive
+    # No display that works: an image must not open a window while testing.
+    env["DISPLAY"] = ":97"
+    env.pop("WAYLAND_DISPLAY", None)
+    env["FSH_OPEN_WITH"] = "Mine=" + mine + ",Gone=/no/such/program"
     env["PATH"] = fake_bin + ":" + env.get("PATH", "/usr/bin:/bin")
     env["FSH_ENV_SYNC"] = "1"  # keep the PATH above; skip the login-shell sync
     env.pop("NO_COLOR", None)
@@ -210,7 +236,7 @@ def main():
 
     # --- open a file in the editor -------------------------------------------
     out = step("open file", HOME_KEY + RIGHT * 2 + b"\r")
-    if "CHOOSE EDITOR" in out:
+    if "OPEN WITH" in out:
         out = step("choose editor", b"\r")
     time.sleep(0.3)
     try:
@@ -272,6 +298,66 @@ def main():
     step("archives quit", b"\x03")
     check("unpacking left a work folder behind",
           not any(n.startswith(".fsh-extract") for n in os.listdir(os.path.join(work, "arc"))))
+
+    # --- open with: W on a folder or a file, Enter on a file -----------------
+    def args_of(name):
+        for _ in range(20):
+            if os.path.exists(app_log[name]):
+                with open(app_log[name]) as f:
+                    return f.read().split("\n")[0]
+            time.sleep(0.1)
+        return None
+
+    win = "\\\\wsl.localhost\\TestDistro" + os.path.realpath(work).replace("/", "\\")
+    ow = os.path.join(os.path.realpath(work), "ow")
+    step("open-with folder", f"cd {work}; mkdir ow; cd ow; mkdir proj; echo x > note.txt\r".encode())
+    step("ls for open with", b"ls\r", ["proj/", "note.txt", "[W] Open with"])
+    # A folder is offered what opens folders: no terminal editors, no Notepad.
+    step("open with on a folder", HOME_KEY + b"w",
+         ["OPEN WITH", "Desktop", "Mine", "Zed", "File Explorer", "Folder: proj"],
+         absent=["Terminal", "nvim", "Notepad", "Gone", "Default app"])
+    step("folder opened in zed", b"\x1b[C\r", "Opened in Zed: proj")
+    check(f"zed was not given the folder: {args_of('zed')!r}", args_of("zed") == os.path.join(ow, "proj"))
+    step("popup once more", b"w", "OPEN WITH")
+    step("esc leaves the popup", b"\x1b", "proj/", absent="OPEN WITH")
+    # Enter on a file: both rows.
+    step("open with on a file", b"\x1b[C\r",
+         ["OPEN WITH", "Terminal", "nvim", "Desktop", "Mine", "Zed", "Notepad", "Default app", "File: note.txt"],
+         absent=["File Explorer", "Gone"])
+    step("file opened in notepad", b"\x1b[B\x1b[C\x1b[C\r", "Opened in Notepad: note.txt")
+    check(f"notepad was not given a windows path: {args_of('notepad')!r}",
+          args_of("notepad") == win + "\\ow\\note.txt")
+    # The application chosen last is the one highlighted next time.
+    if os.path.exists(app_log["notepad"]):
+        os.remove(app_log["notepad"])
+    step("popup again", b"\r", "OPEN WITH")
+    step("same application again", b"\r", "Opened in Notepad")
+    check("the last choice was not remembered", args_of("notepad") is not None)
+    step("W on a file", b"w", ["OPEN WITH", "File: note.txt"])
+    step("default application", b"\x1b[C\r", "Opened in Default app: note.txt")
+    check(f"explorer was not given a windows path: {args_of('explorer')!r}",
+          args_of("explorer") == win + "\\ow\\note.txt")
+    step("own application", b"w" + b"\x1b[D" * 5 + b"\r", "Opened in Mine: note.txt")
+    check(f"own application was not given the file: {args_of('mine')!r}", args_of("mine") == os.path.join(ow, "note.txt"))
+    step("open with quit", b"\x03")
+    # A document goes straight to the application the desktop uses for it,
+    # and so does an image when feh cannot show it.
+    for folder, name in (("m1", "doc.pdf"), ("m2", "pic.png"), ("m3", "clip.mp4")):
+        if os.path.exists(app_log["explorer"]):
+            os.remove(app_log["explorer"])
+        step(f"folder for {name}", f"cd {work}; mkdir {folder}; echo x > {folder}/{name}; cd {folder}\r".encode())
+        step(f"ls for {name}", b"ls\r", name)
+        step(f"{name} opens with the default application", b"\r", f"Opened in Default app: {name}",
+             absent=["OPEN WITH", "Not Supported", "cannot show"])
+        check(f"explorer was not given {name}: {args_of('explorer')!r}",
+              args_of("explorer") == win + "\\" + folder + "\\" + name)
+        step(f"{name} quit", b"\x03")
+    try:
+        with open(os.path.join(home, ".fsh_open_with")) as f:
+            remembered = sorted(f.read().split())
+    except OSError:
+        remembered = []
+    check(f"choices not kept: {remembered!r}", remembered == ["file|Mine", "folder|Zed"])
 
     os.write(fd, b"\x04")
     time.sleep(0.3)

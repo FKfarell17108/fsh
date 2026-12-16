@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.9.0
+# FSH: Rust Edition v3.10.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 117 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 119 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -242,6 +242,21 @@ The Rust edition has every feature of the original. This is the summary; the per
 ---
 
 ## Changelog
+
+### v3.10.0 - Open With
+
+- File browser: Enter on a file now asks **Open with**, on two rows: the editors that run in the terminal (`nvim`, `vim`, `vi`, `nano`, ...) and the desktop applications that are installed. Left and Right move along a row, Up and Down change rows, Enter opens, Esc leaves.
+- `W` opens the same popup for whatever the cursor is on. For a folder it lists what can open a folder: VS Code, Cursor, Zed, Sublime Text and the file manager.
+- Under WSL the desktop applications are those of Windows: VS Code, Cursor, Zed, Sublime Text, Notepad++ and Notepad, each looked for where it installs itself. VS Code, Cursor and Zed are started through their own WSL launchers, so they open the file inside WSL; the others are given the path as Windows writes it. On a Linux desktop the same names are looked for on PATH.
+- **Default app** opens the file with whatever the desktop uses for its kind, like a double click; for a folder under WSL it is File Explorer.
+- A desktop application opens in its own window and the browser stays where it was. The application chosen last is the one highlighted next time, separately for files and for folders.
+- `FSH_OPEN_WITH` adds applications of your own, as `Name=/path/to/program` pairs split by commas (`export FSH_OPEN_WITH='Typora=/mnt/c/Program Files/Typora/Typora.exe'`). A program that ends in `.exe` is given a Windows path.
+- `[W] Open with` is in the key hints at the bottom of the browser.
+- Images, documents (`pdf`, `docx`, `xlsx`, `pptx`, `odt`, `epub`, ...) and videos open straight away with the application the desktop uses for them, since no editor can show them. Where there is no such application, a popup says that the kind of file is not supported yet.
+- feh is now used for images only where the desktop has no application to ask. It was started with two options it does not have (`--name`, `--no-embed`, taken over from the TypeScript edition); they are gone, a session that was never told where the display is still finds it, and the message no longer says "feh is not installed" when the reason is another one.
+- 2 new unit tests and 34 new terminal-driven checks. The checks use stand-ins, so no real application is started.
+
+---
 
 ### v3.9.0 - Your Prompt
 
@@ -488,6 +503,7 @@ Same files and formats as the TypeScript edition.
 | `~/.fshrc` | Config: aliases, environment variables | - |
 | `~/.fsh_neofetch` | Startup banner on/off | - |
 | `~/.fsh_dirs` | Folders visited, for `z` (Rust edition only) | 300 |
+| `~/.fsh_open_with` | The application chosen last in "Open with", for files and for folders (Rust edition only) | 2 |
 | `~/.cache/fsh/login-env` | Cached login environment (Rust edition only) | - |
 
 ---

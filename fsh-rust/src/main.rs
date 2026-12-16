@@ -25,6 +25,7 @@ mod history_manager;
 mod keys;
 mod line_editor;
 mod neofetch;
+mod openwith;
 mod parser;
 mod picker;
 mod preview;

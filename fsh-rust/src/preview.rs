@@ -20,6 +20,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const IMAGE_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tiff", "tif"];
 pub const VIDEO_EXTS: [&str; 8] = ["mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "m4v"];
+/// Documents that only a desktop application can show.
+pub const DOCUMENT_EXTS: [&str; 12] =
+    ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub"];
 
 /// Terminal width from which the preview sits beside the list by default.
 pub const SPLIT_THRESHOLD: usize = 110;
@@ -47,6 +50,10 @@ pub fn is_video_ext(ext: &str) -> bool {
     VIDEO_EXTS.contains(&ext)
 }
 
+pub fn is_document_ext(ext: &str) -> bool {
+    DOCUMENT_EXTS.contains(&ext)
+}
+
 // ---------------------------------------------------------------------------
 // Image viewer (feh)
 // ---------------------------------------------------------------------------
@@ -63,7 +70,10 @@ pub fn close_image() {
     }
 }
 
-fn show_with_feh(full_path: &str, width: u32, height: u32) {
+/// How long feh gets to fail before its window is taken to be open.
+const FEH_START: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn show_with_feh(full_path: &str, width: u32, height: u32) -> Result<(), String> {
     close_image();
     let (screen_w, screen_h) = (1920.0_f64, 1080.0_f64);
     let max_w = (screen_w * 0.6).floor();
@@ -83,34 +93,59 @@ fn show_with_feh(full_path: &str, width: u32, height: u32) {
     let y = ((screen_h - img_h) / 2.0).floor();
     let geometry = format!("{}x{}+{}+{}", img_w as i64, img_h as i64, x as i64, y as i64);
 
-    let child = Command::new("feh")
-        .args([
-            "--borderless",
-            "--hide-pointer",
-            "--geometry",
-            &geometry,
-            "--name",
-            "fsh-preview",
-            "--scale-down",
-            "--no-menus",
-            "--no-embed",
-            "--auto-zoom",
-            full_path,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if let (Ok(child), Ok(mut guard)) = (child, FEH.lock()) {
+    let mut cmd = Command::new("feh");
+    // TS passes `--name` and `--no-embed`, which feh does not have: it
+    // complains about both and takes the name for a second file.
+    cmd.args([
+        "--borderless",
+        "--hide-pointer",
+        "--geometry",
+        &geometry,
+        "--class",
+        "fsh-preview",
+        "--scale-down",
+        "--no-menus",
+        "--auto-zoom",
+        full_path,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    // A session that was not told where the display is (a login shell under
+    // WSL can be one) still has it at the usual place.
+    let known = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if !known("DISPLAY") && !known("WAYLAND_DISPLAY") && std::path::Path::new("/tmp/.X11-unix/X0").exists() {
+        cmd.env("DISPLAY", ":0");
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("feh is not installed".to_string()),
+        Err(e) => return Err(format!("feh: {}", util::io_error_text(&e))),
+    };
+    // feh that cannot open a window says so and leaves at once.
+    let started = std::time::Instant::now();
+    while started.elapsed() < FEH_START {
+        if let Ok(Some(_)) = child.try_wait() {
+            let mut said = String::new();
+            if let Some(mut err) = child.stderr.take() {
+                let _ = err.read_to_string(&mut said);
+            }
+            let reason = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("feh could not open a window");
+            return Err(reason.trim().to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if let Ok(mut guard) = FEH.lock() {
         *guard = Some(child);
     }
+    Ok(())
 }
 
-/// Opens an image in a feh window. Returns false when feh is not installed
-/// or the file is not an image.
-pub fn open_image(full_path: &str) -> bool {
+/// Opens an image in a feh window, or says why that did not work.
+pub fn open_image(full_path: &str) -> Result<(), String> {
     if !is_image_ext(&util::ext_of(full_path)) {
-        return false;
+        return Err("not an image".to_string());
     }
     // The size sits in the first part of the file, so that is all we read.
     let mut head = Vec::new();
@@ -118,8 +153,7 @@ pub fn open_image(full_path: &str) -> bool {
         let _ = file.take(1024 * 1024).read_to_end(&mut head);
     }
     let (width, height) = image_dimensions(&head).unwrap_or((800, 600));
-    show_with_feh(full_path, width, height);
-    FEH.lock().map(|g| g.is_some()).unwrap_or(false)
+    show_with_feh(full_path, width, height)
 }
 
 fn be16(buf: &[u8], i: usize) -> Option<u32> {
