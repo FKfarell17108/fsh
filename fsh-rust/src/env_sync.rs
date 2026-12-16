@@ -7,7 +7,7 @@
 //! the shell startup files changes, or on `fshrc reload`.
 
 use crate::shell::home_dir;
-use crate::util::run_capture;
+use crate::util::{run_capture, run_capture_detached};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
@@ -18,7 +18,11 @@ const SYNC_GUARD: &str = "FSH_ENV_SYNC";
 
 /// Variables that describe one particular shell session and must not be
 /// copied from the login shell.
-const SKIP_KEYS: &[&str] = &[SYNC_GUARD, "PWD", "OLDPWD", "SHLVL", "_"];
+const SKIP_KEYS: &[&str] = &[SYNC_GUARD, "PWD", "OLDPWD", "SHLVL", "_", "PS1", "PS2", "PROMPT_COMMAND"];
+
+/// Written before the environment, so that whatever the startup files of
+/// the login shell print (a banner, a greeting) can be told from it.
+const MARK: &str = "\0FSHENV\0";
 
 fn cache_file() -> PathBuf {
     PathBuf::from(home_dir()).join(".cache").join("fsh").join("login-env")
@@ -44,7 +48,7 @@ fn signature(shell: &str) -> String {
     files.push(PathBuf::from("/etc/bash.bashrc"));
     files.push(PathBuf::from(shell));
 
-    let mut sig = format!("v1 shell={}", shell);
+    let mut sig = format!("v2 shell={}", shell);
     for file in files {
         if let Ok(meta) = std::fs::metadata(&file) {
             sig.push_str(&format!(" {}:{}:{}", file.display(), meta.mtime(), meta.size()));
@@ -95,7 +99,8 @@ fn apply(output: &str) {
         };
         let key = &entry[..eq];
         let val = &entry[eq + 1..];
-        if key.is_empty() || SKIP_KEYS.contains(&key) || key.contains(char::is_whitespace) {
+        // `BASH_FUNC_x%%` is a function bash exported, not a variable.
+        if key.is_empty() || SKIP_KEYS.contains(&key) || key.contains(char::is_whitespace) || key.starts_with("BASH_FUNC_") {
             continue;
         }
 
@@ -114,6 +119,42 @@ fn apply(output: &str) {
     }
 }
 
+/// The part of the login shell's output that is its environment.
+fn after_mark(output: &str) -> Option<&str> {
+    output.rfind(MARK).map(|at| &output[at + MARK.len()..])
+}
+
+/// Asks the login shell for its environment.
+///
+/// bash and zsh are asked as an interactive shell. Installers write their
+/// PATH line at the end of `~/.bashrc`, and the `.bashrc` most systems ship
+/// stops at its top when the shell is not interactive, so a plain login
+/// shell never gets that far. When `$SHELL` is fsh itself, bash is asked.
+/// Any other shell, and an interactive one that fails or takes too long, is
+/// asked the plain way as before.
+fn read_login_env(shell: &str) -> Option<String> {
+    let name = shell.rsplit('/').next().unwrap_or(shell);
+    let asked = if matches!(name, "bash" | "zsh") {
+        Some(shell)
+    } else if name.starts_with("fsh") && std::path::Path::new("/bin/bash").exists() {
+        Some("/bin/bash")
+    } else {
+        None
+    };
+    if let Some(asked) = asked {
+        let output = run_capture_detached(
+            asked,
+            &["-l", "-i", "-c", "printf '\\0FSHENV\\0'; env -0"],
+            &[(SYNC_GUARD, "1")],
+            Duration::from_secs(6),
+        );
+        if let Some(env) = output.as_deref().and_then(after_mark) {
+            return Some(env.to_string());
+        }
+    }
+    run_capture(shell, &["-l", "-c", "env -0"], None, &[(SYNC_GUARD, "1")], Duration::from_secs(2))
+}
+
 /// Imports the environment of the user's login shell. PATH entries are merged
 /// in front of the current PATH; other variables are only added when not
 /// already set. `force` ignores the cache.
@@ -126,6 +167,9 @@ pub fn sync_from_login_shell(force: bool) {
     // variable above stops that from recursing.
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
     let sig = signature(&shell);
+    if let Ok(mut seen) = SEEN.lock() {
+        *seen = sig.clone();
+    }
 
     if !force {
         if let Some(cached) = read_cache(&sig) {
@@ -134,16 +178,27 @@ pub fn sync_from_login_shell(force: bool) {
         }
     }
 
-    let output = run_capture(
-        &shell,
-        &["-l", "-c", "env -0"],
-        None,
-        &[(SYNC_GUARD, "1")],
-        Duration::from_secs(2),
-    );
-    if let Some(output) = output {
+    if let Some(output) = read_login_env(&shell) {
         write_cache(&sig, &output);
         apply(&output);
+    }
+}
+
+/// The startup files as they were when the environment was last taken.
+static SEEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Takes the environment of the login shell again when one of its startup
+/// files has changed since the last time. Called before each prompt, so a
+/// tool whose installer just wrote its PATH line to `~/.bashrc` is known at
+/// once, without a new terminal. Looking costs a handful of file checks.
+pub fn refresh_if_changed() {
+    if std::env::var_os(SYNC_GUARD).is_some() {
+        return;
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
+    let changed = SEEN.lock().map(|seen| !seen.is_empty() && *seen != signature(&shell)).unwrap_or(false);
+    if changed {
+        sync_from_login_shell(false);
     }
 }
 
@@ -167,4 +222,16 @@ pub fn started_from_other_shell() -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_the_environment_after_what_startup_files_print() {
+        assert_eq!(after_mark("Welcome!\nnews\0FSHENV\0A=1\0B=2\0"), Some("A=1\0B=2\0"));
+        assert_eq!(after_mark("\0FSHENV\0A=1"), Some("A=1"));
+        assert_eq!(after_mark("A=1\0B=2"), None);
+    }
 }

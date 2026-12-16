@@ -231,5 +231,22 @@ check_code "syntax error" 'echo "x'   2
 check_code "success"      'true'      0
 check_code "signal"       'sh -c "kill -TERM \$\$"' 143
 
+# A PATH line an installer wrote at the end of ~/.bashrc is seen, although
+# that file stops at its top for a shell that is not interactive, and what
+# it prints does not get in the way.
+if [ -x /bin/bash ]; then
+    rchome="$(mktemp -d)"
+    mkdir "$rchome/frombashrc"
+    printf '#!/bin/sh\necho installed-tool-ran\n' > "$rchome/frombashrc/installedtool"
+    chmod +x "$rchome/frombashrc/installedtool"
+    printf '%s\n' 'case $- in *i*) ;; *) return;; esac' 'echo "a banner"' 'export PATH="$HOME/frombashrc:$PATH"' 'export FROM_BASHRC=yes' > "$rchome/.bashrc"
+    printf '%s\n' '. "$HOME/.bashrc"' > "$rchome/.profile"
+    actual="$(HOME="$rchome" SHELL=/bin/bash "$BIN" -c 'installedtool; echo $FROM_BASHRC' 2>&1)"
+    expect "tool from the end of .bashrc" "$actual" $'installed-tool-ran\nyes'
+    actual="$(HOME="$rchome" SHELL=/bin/bash "$BIN" -c 'installedtool' 2>&1)"
+    expect "and again from the cache" "$actual" 'installed-tool-ran'
+    rm -rf "$rchome"
+fi
+
 echo "passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]

@@ -124,6 +124,7 @@ fn interactive_loop(sh: &mut Shell) {
 
     loop {
         executor::reap_background(sh);
+        env_sync::refresh_if_changed();
         exec_cache::refresh_if_stale();
 
         let mut prompt = prompt::build(sh.last_exit, sh.waited);
@@ -166,6 +167,9 @@ fn interactive_loop(sh: &mut Shell) {
                 if line.is_empty() {
                     continue;
                 }
+                // Again here: the tool may have been installed from another
+                // terminal while this prompt was waiting.
+                env_sync::refresh_if_changed();
                 // A command typed with a space in front is run but not kept,
                 // which is how a line holding a password stays out of the
                 // history file and the activity log.

@@ -16,16 +16,36 @@ pub fn run_capture(
     timeout: Duration,
 ) -> Option<String> {
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.args(args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     for (k, v) in envs {
         cmd.env(k, v);
     }
+    capture(cmd, timeout)
+}
+
+/// Like `run_capture`, for a program that must not reach the terminal: it
+/// runs in a session of its own, so it has no terminal to take over.
+pub fn run_capture_detached(program: &str, args: &[&str], envs: &[(&str, &str)], timeout: Duration) -> Option<String> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    capture(cmd, timeout)
+}
+
+fn capture(mut cmd: Command, timeout: Duration) -> Option<String> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
 
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;

@@ -252,6 +252,13 @@ def main():
     step("line still runs", b"x\r", "\r\nalpha_x\r\n")
     step("prompt format removed", b"unset FSH_PROMPT\r", " > ")
     new_prompt("default prompt is back", b"unset FSH_COLORS\r", "\x1b[34m" + here + "\x1b[39m > ")
+    # A PATH line written to a startup file of the login shell while fsh is
+    # open (an installer does that) is known at the next prompt.
+    step("a tool in a folder of its own",
+         b"mkdir newbin; printf '#!/bin/sh\\necho auto-found\\n' > newbin/autotool; chmod +x newbin/autotool\r", " > ")
+    step("not on PATH yet", b"autotool\r", "command not found")
+    step("installer writes its PATH line", b"echo 'export PATH=\"$HOME/newbin:$PATH\"' >> .profile\r", " > ")
+    step("known without a new terminal", b"autotool\r", "\r\nauto-found\r\n")
     # A command another shell added to the history file must survive.
     with open(os.path.join(home, ".fsh_history"), "a") as f:
         f.write("5|echo from-another-shell\n")

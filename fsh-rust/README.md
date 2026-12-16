@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.10.0
+# FSH: Rust Edition v3.10.1
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 119 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 120 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -242,6 +242,17 @@ The Rust edition has every feature of the original. This is the summary; the per
 ---
 
 ## Changelog
+
+### v3.10.1 - Installed Tools
+
+- A tool whose installer writes its PATH line at the end of `~/.bashrc` (the `curl ... | bash` kind) now works in fsh without copying that line to `~/.fshrc`. The environment is taken from bash or zsh started as an interactive shell: the `.bashrc` most systems ship stops at its top for any other shell, so a plain login shell never reached those lines.
+- When `$SHELL` is fsh itself, bash is asked. Other shells, and an interactive one that fails or takes more than 6 s, are asked the plain way as before.
+- What the startup files print (a banner, a greeting) no longer mixes with the environment that is read.
+- The shell that is asked runs in a session of its own and cannot touch the terminal. The result is cached as before: here the first start after `~/.bashrc` changes takes about 0.4 s, every other start about 5 ms.
+- No new terminal is needed after such an install: before each prompt and each command fsh looks whether a startup file of the login shell (`~/.bashrc`, `~/.profile`, `~/.zshrc`, ...) has changed, and takes the environment again when one has. A change in a file those files load is not noticed; `fshrc reload` takes it.
+- 1 new unit test, 2 new smoke checks and 4 new terminal-driven checks.
+
+---
 
 ### v3.10.0 - Open With
 
