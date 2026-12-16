@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.3.0
+# FSH: Rust Edition v3.3.1
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 97 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 98 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -220,13 +220,20 @@ The Rust edition has every feature of the original. This is the summary; the per
 - Syntax colouring while typing
 - Editing keys: arrows, Home/End, Delete, Ctrl+A/E/F, Ctrl+U/K/W, Ctrl+L, Ctrl+P/N, Alt+B/F/D, Ctrl+Left/Right, history with Up/Down
 - Up and Down only walk through the commands that start with what is already typed
-- Suggestion from history in grey after the cursor: Right or End takes all of it, Ctrl+Right or Alt+F one word
+- Suggestion from history in grey after the cursor: Right or End takes all of it, Ctrl+Right or Alt+F one word; a command that cannot run is never suggested
 - A command typed with a space in front is run but not saved to the history or the activity log
 - UTF-8 input and wrapping of long lines
 
 ---
 
 ## Changelog
+
+### v3.3.1 - Suggestions
+
+- A command that cannot run (a mistyped name, a program that was removed) is never suggested. It stays in the history, so Up still brings it back to be corrected.
+- 1 new unit test and 3 new terminal-driven checks.
+
+---
 
 ### v3.3.0 - Prompt
 

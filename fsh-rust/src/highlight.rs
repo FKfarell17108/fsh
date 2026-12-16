@@ -166,7 +166,9 @@ fn is_numeric(s: &str) -> bool {
     digits(int) && frac.map(digits).unwrap_or(true)
 }
 
-fn command_exists(cmd: &str, sh: &Shell) -> bool {
+/// Whether `cmd` is something that can be run: a builtin, an alias, a
+/// program on PATH or an executable file.
+pub fn command_exists(cmd: &str, sh: &Shell) -> bool {
     if cmd.is_empty() {
         return false;
     }

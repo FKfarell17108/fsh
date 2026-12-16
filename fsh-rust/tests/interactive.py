@@ -126,6 +126,11 @@ def main():
     step("suggestion shown", b"echo sugg-a", "\x1b[90mlpha one")
     step("suggestion accepted", b"\x1b[C\r", "\r\nsugg-alpha one\r\n")
     step("suggestion one word", b"echo sugg-b\x1bf\r", "\r\nsugg-beta\r\n", absent="\r\nsugg-beta two\r\n")
+    # A command that does not exist is kept in the history (Up finds it) but
+    # is never suggested.
+    step("mistyped command", b"zzsugg-typo one\r", "command not found")
+    step("mistyped command not suggested", b"zzsugg", "zzsugg", absent="\x1b[90m-typo one")
+    step("mistyped command still in history", b"\x1b[A\x15echo typo-ok\r", "zzsugg-typo\x1b")
     # Enter runs what was typed, never the grey text.
     step("suggestion not run", b"echo sugg-al\r", "\r\nsugg-al\r\n", absent="\r\nsugg-alpha one\r\n")
     # Up only walks through commands that start with what is typed.

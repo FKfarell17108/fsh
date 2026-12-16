@@ -93,14 +93,21 @@ struct Editor<'a> {
     suggesting: bool,
 }
 
-/// The rest of the newest history command that starts with `line`.
-fn suggest<'h>(history: &'h [HistoryEntry], line: &str) -> Option<&'h str> {
+/// The rest of the newest history command that starts with `line` and whose
+/// command name `runs`. The history also holds mistyped commands (so that Up
+/// can bring one back to be corrected); those are not worth suggesting.
+fn suggest<'h>(history: &'h [HistoryEntry], line: &str, runs: impl Fn(&str) -> bool) -> Option<&'h str> {
     if line.trim().is_empty() {
         return None;
     }
     history
         .iter()
-        .find(|e| e.cmd.len() > line.len() && e.cmd.starts_with(line))
+        .filter(|e| e.cmd.len() > line.len() && e.cmd.starts_with(line))
+        .find(|e| {
+            let name = e.cmd.split_whitespace().next().unwrap_or("");
+            // `NAME=value command` cannot be judged by its first word.
+            name.contains('=') || runs(name)
+        })
         .map(|e| &e.cmd[line.len()..])
 }
 
@@ -234,7 +241,7 @@ impl<'a> Editor<'a> {
         if !self.suggesting || self.hist_index.is_some() || self.pos < self.buf.len() {
             return None;
         }
-        suggest(&self.sh.history, &self.line()).map(str::to_string)
+        suggest(&self.sh.history, &self.line(), |name| highlight::command_exists(name, self.sh)).map(str::to_string)
     }
 
     /// Takes the suggestion onto the line: all of it, or its first word.
@@ -566,13 +573,25 @@ mod tests {
     #[test]
     fn suggests_the_newest_command_with_the_same_start() {
         let h = entries(&["git status", "ls", "git stash pop", "git"]);
-        assert_eq!(suggest(&h, "git st"), Some("atus"));
-        assert_eq!(suggest(&h, "git sta"), Some("tus"));
-        assert_eq!(suggest(&h, "git stas"), Some("h pop"));
-        assert_eq!(suggest(&h, "git status"), None);
-        assert_eq!(suggest(&h, "x"), None);
-        assert_eq!(suggest(&h, ""), None);
-        assert_eq!(suggest(&h, "  "), None);
+        let any = |_: &str| true;
+        assert_eq!(suggest(&h, "git st", any), Some("atus"));
+        assert_eq!(suggest(&h, "git sta", any), Some("tus"));
+        assert_eq!(suggest(&h, "git stas", any), Some("h pop"));
+        assert_eq!(suggest(&h, "git status", any), None);
+        assert_eq!(suggest(&h, "x", any), None);
+        assert_eq!(suggest(&h, "", any), None);
+        assert_eq!(suggest(&h, "  ", any), None);
+    }
+
+    #[test]
+    fn does_not_suggest_a_command_that_cannot_run() {
+        let h = entries(&["gti status", "gto x", "git log", "GTI=1 make"]);
+        let runs = |name: &str| name == "git";
+        // The mistyped ones are passed over for an older one that runs.
+        assert_eq!(suggest(&h, "g", runs), Some("it log"));
+        assert_eq!(suggest(&h, "gt", runs), None);
+        // A line that starts with an assignment is taken as it is.
+        assert_eq!(suggest(&h, "GTI", runs), Some("=1 make"));
     }
 
     #[test]
