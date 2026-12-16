@@ -22,6 +22,8 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     History,
+    /// A folder `z` knows: one that is visited or bookmarked.
+    Visited,
     Dir,
     File,
     Builtin,
@@ -30,12 +32,13 @@ enum Kind {
 }
 
 /// Order of the groups on screen.
-const KINDS: [Kind; 6] = [Kind::History, Kind::Dir, Kind::File, Kind::Builtin, Kind::Alias, Kind::Executable];
+const KINDS: [Kind; 7] = [Kind::History, Kind::Visited, Kind::Dir, Kind::File, Kind::Builtin, Kind::Alias, Kind::Executable];
 
 impl Kind {
     fn label(self) -> &'static str {
         match self {
             Kind::History => "Command history",
+            Kind::Visited => "Folders you visit",
             Kind::Dir => "Directories",
             Kind::File => "Files",
             Kind::Builtin => "Builtins",
@@ -46,7 +49,7 @@ impl Kind {
 
     fn icon(self) -> &'static str {
         match self {
-            Kind::Dir => "▸ ",
+            Kind::Dir | Kind::Visited => "▸ ",
             Kind::Alias => "⚡ ",
             _ => "  ",
         }
@@ -54,8 +57,8 @@ impl Kind {
 
     fn color(self, hidden: bool) -> String {
         match (self, hidden) {
-            (Kind::Dir, true) => "36".to_string(),
-            (Kind::Dir, false) => "34;1".to_string(),
+            (Kind::Dir | Kind::Visited, true) => "36".to_string(),
+            (Kind::Dir | Kind::Visited, false) => "34;1".to_string(),
             (Kind::File, true) => "90".to_string(),
             (Kind::Builtin, _) => "32;1".to_string(),
             (Kind::Alias, _) => "32".to_string(),
@@ -98,6 +101,9 @@ const MAX_FS_RESULTS: usize = 40;
 const MAX_HISTORY_RESULTS: usize = 20;
 const MAX_EXEC_RESULTS: usize = 15;
 const RECENT_HISTORY: usize = 30;
+/// Visited folders shown before anything is typed, and for a query.
+const RECENT_FOLDERS: usize = 8;
+const MAX_VISITED_RESULTS: usize = 10;
 /// Pause after the last keystroke before a longer query is searched.
 const DEBOUNCE_MS: i32 = 120;
 
@@ -192,6 +198,25 @@ fn history_hit(e: &HistoryEntry) -> Hit {
         sub: if e.ts > 0 { local_date_hm(e.ts) } else { String::new() },
         full_path: String::new(),
     }
+}
+
+/// The folders `z` would find for the words of the query, most likely first.
+fn visited_hits(query: &str, limit: usize) -> Vec<Hit> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_string).collect();
+    crate::dirs::find(&words)
+        .into_iter()
+        .take(limit)
+        .map(|path| {
+            let name = util::base_name(&path);
+            Hit {
+                kind: Kind::Visited,
+                value: name.clone(),
+                display: format!("{}/", name),
+                sub: homify(path.strip_suffix(&format!("/{}", name)).filter(|p| !p.is_empty()).unwrap_or("/")),
+                full_path: path,
+            }
+        })
+        .collect()
 }
 
 fn rule() -> String {
@@ -314,6 +339,7 @@ impl Search<'_> {
 
         if query.trim().is_empty() {
             hits.extend(self.history.iter().take(RECENT_HISTORY).map(history_hit));
+            hits.extend(visited_hits("", RECENT_FOLDERS));
         } else {
             let scored = self
                 .history
@@ -324,7 +350,11 @@ impl Search<'_> {
                 })
                 .collect();
             hits.extend(top(scored, MAX_HISTORY_RESULTS).into_iter().map(history_hit));
-            hits.extend(self.search_files(&query));
+            let visited = visited_hits(&query, MAX_VISITED_RESULTS);
+            // A folder is listed once: under the folders that are visited.
+            let files = self.search_files(&query);
+            hits.extend(files.into_iter().filter(|f| !visited.iter().any(|v| v.full_path == f.full_path)));
+            hits.extend(visited);
             hits.extend(
                 crate::builtins::BUILTIN_NAMES
                     .iter()
@@ -695,7 +725,7 @@ impl Search<'_> {
                     };
                     let hit = hit.clone();
                     let outcome = match hit.kind {
-                        Kind::Dir => self.dir_action(&hit),
+                        Kind::Dir | Kind::Visited => self.dir_action(&hit),
                         Kind::File => self.file_action(&hit),
                         _ => Some(Outcome::Line(hit.value.clone())),
                     };

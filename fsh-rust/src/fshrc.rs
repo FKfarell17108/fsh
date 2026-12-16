@@ -170,6 +170,13 @@ alias gl='git log --oneline'
 # ── Environment variables ─────────────────────────────────────────────────────
 # export EDITOR=nano
 # export NODE_ENV=development
+
+# ── Prompt (Rust edition) ─────────────────────────────────────────────────────
+# Pieces: {folder} {path} {user} {host} {clock} {git} {time} {status} {arrow}
+# and \\n for a new line.
+# export FSH_PROMPT='{user}@{host} {path}{git}{time}{status}{arrow}'
+# Colours: text folder user host clock branch time arrow = a name or #RRGGBB
+# export FSH_COLORS='folder=cyan branch=#FF8800'
 "
 }
 

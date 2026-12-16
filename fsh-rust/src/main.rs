@@ -117,6 +117,9 @@ fn interactive_loop(sh: &mut Shell) {
     let marks = desktop::marks_enabled();
     // Status of the command that ran since the last prompt, for its end mark.
     let mut ran: Option<i32> = None;
+    // False when the prompt comes back from a screen of fsh, such as the
+    // completion picker: its upper lines are still on the terminal then.
+    let mut fresh = true;
 
     loop {
         executor::reap_background(sh);
@@ -124,6 +127,15 @@ fn interactive_loop(sh: &mut Shell) {
 
         let mut prompt = prompt::build(sh.last_exit, sh.waited);
         sh.waited = std::time::Duration::ZERO;
+        // The line editor draws one line again and again; the lines above
+        // it are written once, further down.
+        let mut above = String::new();
+        if let Some((upper, last)) = prompt.rsplit_once('\n') {
+            if fresh {
+                above = format!("{}\r\n", upper.replace('\n', "\r\n"));
+            }
+            prompt = last.to_string();
+        }
         if marks {
             // Once per prompt: where the last command ended and which folder
             // the shell is in. The start and end of the prompt travel with
@@ -135,8 +147,10 @@ fn interactive_loop(sh: &mut Shell) {
             print!("{}", note);
             prompt = format!("{}{}{}", desktop::PROMPT_START, prompt, desktop::PROMPT_END);
         }
+        print!("{}", above);
         let result = line_editor::read_line(&prompt, sh, &prefill);
         prefill.clear();
+        fresh = !matches!(result, ReadResult::Hotkey(..));
 
         match result {
             ReadResult::Eof => break,

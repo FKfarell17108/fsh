@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.8.0
+# FSH: Rust Edition v3.9.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 115 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 117 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -236,11 +236,24 @@ The Rust edition has every feature of the original. This is the summary; the per
 - Alt+. inserts the last word of the previous command; pressed again, of the one before
 - UTF-8 input and wrapping of long lines
 - Alt+Left and Alt+Right on an empty line go back and forward through the folders visited, like a browser; with text on the line they move by a word
+- The prompt can be given another shape with `FSH_PROMPT` and other colours with `FSH_COLORS`, in `~/.fshrc` or with `export` (see v3.9.0 in the changelog)
 - The terminal is told which folder the shell is in (a duplicated tab or pane in Windows Terminal starts there) and where each prompt and command starts and ends; `FSH_NO_MARKS=1` turns this off
 
 ---
 
 ## Changelog
+
+### v3.9.0 - Your Prompt
+
+- `FSH_PROMPT` sets the shape of the prompt. It is text with pieces in braces: `{folder}` (name of the current folder), `{path}` (the whole path, `~` for home), `{user}`, `{host}`, `{clock}` (`14:05`), `{git}`, `{time}` (how long the last command took, when that was 2 s or more), `{status}` (`✗ 1` after a failed command) and `{arrow}` (` > `, red after a failed command). `{git}`, `{time}` and `{status}` bring their own space in front and are left out when they have nothing to say. `\n` starts a new line. The prompt as it always was is `fsh/{folder}{git}{time}{status}{arrow}`.
+- `FSH_COLORS` sets colours, as `part=colour` pairs split by spaces or commas. Parts: `text` (what is written outside the braces), `folder`, `user`, `host`, `clock`, `branch`, `time`, `arrow`. Colours: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`, the `bright-` kinds, `none`, or `#RRGGBB`. A pair that is not understood is skipped.
+- Both are ordinary variables: put them in `~/.fshrc` (`export FSH_PROMPT='{user}@{host} {path}{git}{arrow}'`), or type the `export` at the prompt to try one; the next prompt already uses it. `unset` brings the usual prompt back. The other editions ignore them.
+- A prompt of several lines is written once per command; only its last line is drawn again while typing.
+- Search (Ctrl+R): a new group, **Folders you visit**, holds the folders `z` knows. The most likely ones are listed before anything is typed, and a folder found there is not repeated under Directories.
+- `fshrc init` writes the two settings into the new file as comments.
+- 2 new unit tests and 13 new terminal-driven checks.
+
+---
 
 ### v3.8.0 - Completion
 

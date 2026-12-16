@@ -241,6 +241,17 @@ def main():
     step("tab job", b"sleep 30 &\rkill %\t", "%1")
     step("job killed", b"\r", " > ")
     step("no job left", b"jobs\r", " > ", absent="Running")
+    # The prompt can be given another shape and other colours.
+    new_prompt("prompt format", b"export FSH_PROMPT='[{clock}] {folder} $ '\r", here + "\x1b[39m $ ", absent=" > ")
+    new_prompt("prompt colour", b"export FSH_COLORS='folder=#FF8000'\r", "\x1b[38;2;255;128;0m" + here)
+    step("prompt of two lines", b"export FSH_PROMPT='TOPLINE {path}\\n-> '\r", "~\x1b[39m\r\r\n")
+    new_prompt("its last line is the one typed on", b"true\r", "-> ", absent="TOPLINE")
+    # Coming back from the picker, the upper line is not written again.
+    step("picker over a two line prompt", b"echo alpha_\t", "alpha_file.txt")
+    step("upper line written once", b"\x1b", "alpha_", absent="TOPLINE")
+    step("line still runs", b"x\r", "\r\nalpha_x\r\n")
+    step("prompt format removed", b"unset FSH_PROMPT\r", " > ")
+    new_prompt("default prompt is back", b"unset FSH_COLORS\r", "\x1b[34m" + here + "\x1b[39m > ")
     # A command another shell added to the history file must survive.
     with open(os.path.join(home, ".fsh_history"), "a") as f:
         f.write("5|echo from-another-shell\n")

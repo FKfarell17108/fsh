@@ -172,6 +172,10 @@ fn paint(open: &str, close: &str, s: &str) -> String {
 }
 
 // Same SGR codes chalk emits, so output matches the TypeScript version.
+/// Colours `s` with an SGR foreground code, such as `34` or `38;2;255;128;0`.
+pub fn colored(code: &str, s: &str) -> String {
+    paint(code, "39", s)
+}
 pub fn bold(s: &str) -> String {
     paint("1", "22", s)
 }
@@ -183,12 +187,6 @@ pub fn green(s: &str) -> String {
 }
 pub fn yellow(s: &str) -> String {
     paint("33", "39", s)
-}
-pub fn blue(s: &str) -> String {
-    paint("34", "39", s)
-}
-pub fn magenta(s: &str) -> String {
-    paint("35", "39", s)
 }
 pub fn cyan(s: &str) -> String {
     paint("36", "39", s)

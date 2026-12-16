@@ -164,6 +164,14 @@ def main():
     step("editor command runs", b"\r", absent=["not found", "No such file"])
     step("cwd is the file's directory", b"pwd\r", "/work\r")
 
+    # A folder that was visited is offered before anything is typed, and is
+    # listed once when it is searched for.
+    step("visited folders are offered", b"\x12", ["Folders you visit", "alphadir/"])
+    step("visited folder found", b"alphad", ["Folders you visit", "alphadir/"], absent="Directories", wait=1.0)
+    step("visited folder panel", b"\r", ["cd into", "inner.txt"])
+    step("visited folder panel closed", ESC, "Folders you visit")
+    step("search left", ESC, "work > ")
+
     step("search no results", b"\x12zzqqxxyy", "(no results)", wait=1.0)
     step("search cancel", ESC, "work > ")
 

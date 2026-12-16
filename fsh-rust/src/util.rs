@@ -160,6 +160,12 @@ pub fn homify(path: &str) -> String {
     }
 }
 
+/// Local time of day as "14:05".
+pub fn clock_hm(ts_ms: u64) -> String {
+    let tm = local_tm(ts_ms);
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
 /// Local time as "Dec 13, 02:30 PM".
 pub fn local_date_hm(ts_ms: u64) -> String {
     const MONTHS: [&str; 12] = [

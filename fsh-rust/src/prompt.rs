@@ -6,7 +6,7 @@
 //! that answers later (a big one, or one on a Windows drive) is shown with
 //! what was last known about it, and the answer is used by the next prompt.
 
-use crate::term::{blue, cyan, gray, green, magenta, red, yellow};
+use crate::term::{colored, cyan, gray, green, red, yellow};
 use crate::util::run_capture;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -164,8 +164,91 @@ pub fn git_info(root: &Path, limit: Duration) -> Option<GitInfo> {
     Some(info)
 }
 
-pub fn format_git(info: &GitInfo) -> String {
-    let mut s = gray("(") + &magenta(&info.branch);
+// --- What the user can set --------------------------------------------------
+
+/// The prompt when `FSH_PROMPT` is not set.
+const DEFAULT_FORMAT: &str = "fsh/{folder}{git}{time}{status}{arrow}";
+
+/// Parts of the prompt that have a colour of their own, with the colour each
+/// has when `FSH_COLORS` does not name it. An empty code is no colour.
+const PARTS: [(&str, &str); 8] = [
+    ("text", ""),
+    ("folder", "34"),
+    ("user", "32"),
+    ("host", "32"),
+    ("clock", "90"),
+    ("branch", "35"),
+    ("time", "33"),
+    ("arrow", ""),
+];
+
+/// The SGR code for a colour as the user writes it: a name or `#RRGGBB`.
+fn color_code(name: &str) -> Option<String> {
+    let code = match name.to_lowercase().as_str() {
+        "black" => "30",
+        "red" => "31",
+        "green" => "32",
+        "yellow" => "33",
+        "blue" => "34",
+        "magenta" | "purple" => "35",
+        "cyan" => "36",
+        "white" => "37",
+        "gray" | "grey" => "90",
+        "bright-red" => "91",
+        "bright-green" => "92",
+        "bright-yellow" => "93",
+        "bright-blue" => "94",
+        "bright-magenta" => "95",
+        "bright-cyan" => "96",
+        "bright-white" => "97",
+        "none" | "default" => "",
+        hex => {
+            let digits = hex.strip_prefix('#')?;
+            if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            return Some(crate::tui::hex_code(hex));
+        }
+    };
+    Some(code.to_string())
+}
+
+/// Reads `FSH_COLORS`: `folder=cyan branch=#FF8800`, split by spaces or
+/// commas. A part or a colour that is not known is skipped.
+fn parse_colors(setting: &str) -> HashMap<String, String> {
+    let mut colors = HashMap::new();
+    for pair in setting.split([' ', ',', '\t']) {
+        let Some((part, color)) = pair.split_once('=') else {
+            continue;
+        };
+        if let (true, Some(code)) = (PARTS.iter().any(|(p, _)| *p == part), color_code(color)) {
+            colors.insert(part.to_string(), code);
+        }
+    }
+    colors
+}
+
+/// Colours of the prompt parts, as set now.
+struct Colors(HashMap<String, String>);
+
+impl Colors {
+    fn current() -> Colors {
+        Colors(parse_colors(&std::env::var("FSH_COLORS").unwrap_or_default()))
+    }
+
+    fn paint(&self, part: &str, s: &str) -> String {
+        let default = PARTS.iter().find(|(p, _)| *p == part).map_or("", |(_, code)| code);
+        let code = self.0.get(part).map_or(default, |c| c.as_str());
+        if code.is_empty() || s.is_empty() {
+            s.to_string()
+        } else {
+            colored(code, s)
+        }
+    }
+}
+
+fn format_git(info: &GitInfo, colors: &Colors) -> String {
+    let mut s = gray("(") + &colors.paint("branch", &info.branch);
 
     let mut indicators = String::new();
     if info.staged {
@@ -207,24 +290,82 @@ fn format_duration(d: Duration) -> String {
     }
 }
 
-/// The part between the git segment and the arrow: how long the last
-/// command took when that was long, and its exit status when it failed.
-fn format_result(last_exit: i32, took: Duration) -> String {
-    let mut s = String::new();
-    if took >= SLOW_COMMAND {
-        s.push(' ');
-        s.push_str(&yellow(&format_duration(took)));
-    }
-    if last_exit != 0 && !BY_HAND.contains(&last_exit) {
-        s.push(' ');
-        s.push_str(&red(&format!("✗ {}", last_exit)));
-    }
-    s
+/// What the placeholders of the prompt stand for at this moment.
+struct Parts {
+    folder: String,
+    path: String,
+    user: String,
+    host: String,
+    clock: String,
+    /// The git segment, coloured, empty outside a repository.
+    git: String,
+    last_exit: i32,
+    took: Duration,
 }
 
-/// `fsh/<folder> (git) 12s ✗ 1 > `: the time only after a slow command, the
-/// status and a red arrow only after a failed one.
+/// Fills in a prompt format. `{folder}`, `{path}`, `{user}`, `{host}` and
+/// `{clock}` are always there. `{git}`, `{time}` and `{status}` are there
+/// only when they have something to say, and then bring a space in front.
+/// `{arrow}` is ` > `, red after a failed command. `\n` starts a new line.
+/// Anything else is kept as it is written.
+fn render(format: &str, parts: &Parts, colors: &Colors) -> String {
+    let failed = parts.last_exit != 0;
+    let mut out = String::new();
+    let mut text = String::new();
+    let mut rest = format;
+    while !rest.is_empty() {
+        let known = rest.strip_prefix('{').and_then(|r| r.split_once('}')).and_then(|(name, after)| {
+            let piece = match name {
+                "folder" => colors.paint("folder", &parts.folder),
+                "path" => colors.paint("folder", &parts.path),
+                "user" => colors.paint("user", &parts.user),
+                "host" => colors.paint("host", &parts.host),
+                "clock" => colors.paint("clock", &parts.clock),
+                "git" if parts.git.is_empty() => String::new(),
+                "git" => format!(" {}", parts.git),
+                "time" if parts.took >= SLOW_COMMAND => format!(" {}", colors.paint("time", &format_duration(parts.took))),
+                "time" => String::new(),
+                "status" if failed && !BY_HAND.contains(&parts.last_exit) => {
+                    format!(" {}", red(&format!("✗ {}", parts.last_exit)))
+                }
+                "status" => String::new(),
+                "arrow" if failed => red(" > "),
+                "arrow" => colors.paint("arrow", " > "),
+                _ => return None,
+            };
+            Some((piece, after))
+        });
+        match known {
+            Some((piece, after)) => {
+                out.push_str(&colors.paint("text", &text));
+                text.clear();
+                out.push_str(&piece);
+                rest = after;
+            }
+            None => {
+                if let Some(after) = rest.strip_prefix("\\n") {
+                    out.push_str(&colors.paint("text", &text));
+                    text.clear();
+                    out.push('\n');
+                    rest = after;
+                } else {
+                    let c = rest.chars().next().unwrap_or(' ');
+                    text.push(c);
+                    rest = &rest[c.len_utf8()..];
+                }
+            }
+        }
+    }
+    out.push_str(&colors.paint("text", &text));
+    out
+}
+
+/// The prompt, by default `fsh/<folder> (git) 12s ✗ 1 > `: the time only
+/// after a slow command, the status and a red arrow only after a failed one.
+/// `FSH_PROMPT` gives another format and `FSH_COLORS` other colours; both
+/// are read each time, so a change shows on the next prompt.
 pub fn build(last_exit: i32, took: Duration) -> String {
+    let colors = Colors::current();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let folder = cwd
         .file_name()
@@ -233,36 +374,86 @@ pub fn build(last_exit: i32, took: Duration) -> String {
 
     let git = match find_git_root(&cwd) {
         Some(root) => match git_info_within(&root, GIT_WAIT) {
-            Some(info) => format!(" {}", format_git(&info)),
+            Some(info) => format_git(&info, &colors),
             // Not known yet: the branch is a file read away, the rest is not.
-            None => format!(" {}{}{}", gray("("), magenta(&read_branch(&root)), gray(" ?)")),
+            None => format!("{}{}{}", gray("("), colors.paint("branch", &read_branch(&root)), gray(" ?)")),
         },
         None => String::new(),
     };
-    let arrow = if last_exit != 0 {
-        red(" > ")
-    } else {
-        " > ".to_string()
-    };
 
-    format!("fsh/{}{}{}{}", blue(&folder), git, format_result(last_exit, took), arrow)
+    let format = match std::env::var("FSH_PROMPT") {
+        Ok(set) if !set.trim().is_empty() => set,
+        _ => DEFAULT_FORMAT.to_string(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let parts = Parts {
+        folder,
+        path: crate::util::homify(&cwd.to_string_lossy()),
+        user: std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default(),
+        host: std::fs::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_string()).unwrap_or_default(),
+        clock: crate::util::clock_hm(now),
+        git,
+        last_exit,
+        took,
+    };
+    render(&format, &parts, &colors)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parts(last_exit: i32, secs: u64) -> Parts {
+        Parts {
+            folder: "shell".to_string(),
+            path: "~/projects/shell".to_string(),
+            user: "me".to_string(),
+            host: "box".to_string(),
+            clock: "14:05".to_string(),
+            git: "(main)".to_string(),
+            last_exit,
+            took: Duration::from_millis(secs * 1000 + 900),
+        }
+    }
+
+    fn shown(format: &str, last_exit: i32, secs: u64) -> String {
+        crate::term::strip_ansi(&render(format, &parts(last_exit, secs), &Colors(HashMap::new())))
+    }
+
     #[test]
     fn shows_time_and_status_only_when_they_matter() {
-        let plain = |s: String| crate::term::strip_ansi(&s);
-        assert_eq!(plain(format_result(0, Duration::from_millis(1900))), "");
-        assert_eq!(plain(format_result(0, Duration::from_secs(12))), " 12s");
-        assert_eq!(plain(format_result(127, Duration::ZERO)), " ✗ 127");
-        assert_eq!(plain(format_result(1, Duration::from_secs(64))), " 1m 4s ✗ 1");
+        assert_eq!(shown(DEFAULT_FORMAT, 0, 1), "fsh/shell (main) > ");
+        assert_eq!(shown(DEFAULT_FORMAT, 0, 12), "fsh/shell (main) 12s > ");
+        assert_eq!(shown(DEFAULT_FORMAT, 127, 0), "fsh/shell (main) ✗ 127 > ");
+        assert_eq!(shown(DEFAULT_FORMAT, 1, 64), "fsh/shell (main) 1m 4s ✗ 1 > ");
         assert_eq!(format_duration(Duration::from_secs(7380)), "2h 3m");
         // Ctrl+C and Ctrl+Z are not failures.
-        assert_eq!(plain(format_result(130, Duration::ZERO)), "");
-        assert_eq!(plain(format_result(148, Duration::from_secs(3))), " 3s");
+        assert_eq!(shown("{time}{status}", 130, 0), "");
+        assert_eq!(shown("{time}{status}", 148, 3), " 3s");
+    }
+
+    #[test]
+    fn fills_in_a_format_of_the_user() {
+        assert_eq!(shown("{user}@{host} {path}{git} $ ", 0, 0), "me@box ~/projects/shell (main) $ ");
+        assert_eq!(shown("[{clock}] {folder}\\n>> ", 0, 0), "[14:05] shell\n>> ");
+        // What is not a placeholder stays as written.
+        assert_eq!(shown("{nope} {folder} { } }{", 0, 0), "{nope} shell { } }{");
+        let mut outside = parts(0, 0);
+        outside.git = String::new();
+        assert_eq!(render("{folder}{git}|", &outside, &Colors(HashMap::new())).ends_with("|"), true);
+    }
+
+    #[test]
+    fn reads_colours() {
+        let colors = parse_colors("folder=cyan,branch=#FF8000 text=Gray nope=red user=nocolour arrow=none");
+        assert_eq!(colors.get("folder").map(String::as_str), Some("36"));
+        assert_eq!(colors.get("branch").map(String::as_str), Some("38;2;255;128;0"));
+        assert_eq!(colors.get("text").map(String::as_str), Some("90"));
+        assert_eq!(colors.get("arrow").map(String::as_str), Some(""));
+        assert!(!colors.contains_key("nope") && !colors.contains_key("user"));
+        assert_eq!(color_code("#12345"), None);
     }
 
     #[test]
