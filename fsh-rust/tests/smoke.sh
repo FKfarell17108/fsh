@@ -131,6 +131,32 @@ check "source fshrc"      $'alias tmp=x\nsource ~/.fshrc\nalias tmp' $'status: f
 check "screen needs tty"  'helps'                                  'fsh: helps: needs an interactive terminal'
 check "neofetch on"       'neofetch on'                            'status: neofetch on'
 
+check "echo -n"           'echo -n a; echo b'                       'ab'
+check "echo -e"           'echo -e "a\tb\\nc"'                       $'a\tb\nc'
+check "echo -ne"          'echo -ne "x\\n"; echo y'                  $'x\ny'
+check "echo plain slash"  'echo "a\\nb"'                            'a\nb'
+check "echo not a flag"   'echo -x a'                               '-x a'
+check "umask set"         'umask 027; umask'                        '0027'
+check "umask bad"         'umask 999; echo $?'                      $'fsh: umask: 999: octal number out of range\n1'
+check "umask applies"     'umask 077; > um.txt; stat -c %a um.txt'  '600'
+check "command -v builtin" 'command -v cd'                          'cd'
+check "command -v program" 'command -v sh | grep -c /sh'            '1'
+check "command -v alias"  $'alias gg=\'echo hi\'\ncommand -v gg'      "alias gg='echo hi'"
+check "command -v missing" 'command -v nosuch_zz; echo $?'          '1'
+check "command skips alias" $'echo own > cm.txt\nalias cat=\'echo ALIASED\'\ncat cm.txt\ncommand cat cm.txt' $'ALIASED cm.txt\nown'
+check "command in a pipe" 'command echo piped | cat'               'piped'
+check "exec replaces"     'exec echo replaced; echo not-reached'    'replaced'
+check "exec redirect"     'exec echo to-file > ex.txt'              ''
+check "exec redirect file" 'cat ex.txt'                             'to-file'
+check "exec missing"      'exec nosuch_zz; echo $?'                 $'fsh: exec: nosuch_zz: not found\n127'
+check "exec not executable" 'exec ./two.txt; echo $?'               $'fsh: exec: ./two.txt: Permission denied\n126'
+check "exec bare"         'exec; echo still'                        'still'
+check "history piped"     'history | wc -l'                         '0'
+
+check_code "wait status"  'sh -c "sleep 0.2; exit 3" & wait' 3
+check_code "wait nothing" 'wait' 0
+check_code "wait unknown" 'wait %9' 127
+check_code "exec status"  'exec sh -c "exit 7"' 7
 check_code "exit code"    'exit 3'    3
 check_code "last status"  'false'     1
 check_code "exit keeps status" 'false; exit' 1

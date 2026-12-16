@@ -140,6 +140,18 @@ def main():
     step("down returns to typed", b"echo sugg-b\x1b[A\x1b[A\x1b[B\x1b[B!\r", "\r\nsugg-b!\r\n")
     # A command typed with a space in front runs but is not saved.
     step("space keeps it out of history", b" echo hidden-cmd\r", "\r\nhidden-cmd\r\n")
+    # Ctrl+Y puts back what Ctrl+W, Ctrl+U or Ctrl+K removed.
+    step("yank after kill word", b"echo gone\x17kept \x19\r", "\r\nkept gone\r\n")
+    step("yank after kill to start", b"tail\x15echo head-\x19\r", "\r\nhead-tail\r\n")
+    step("yank on a later line", b"echo again-\x19\r", "\r\nagain-tail\r\n")
+    # Alt+. inserts the last word of the previous command; again, the one
+    # of the command before.
+    step("last argument setup", b"echo first-arg\recho second-arg\r", "\r\nsecond-arg\r\n")
+    step("last argument", b"echo got \x1b.\r", "\r\ngot second-arg\r\n")
+    step("last argument twice", b"echo \x1b.\x1b.\x1b.!\r", "\r\nfirst-arg!\r\n")
+    # `history` in a pipe prints the commands as text.
+    step("history as text", b"history | grep sugg-alpha\r", "  echo sugg-alpha one\r\n")
+    step("history count", b"history 1 | cat\r", "  history 1 | cat\r\n")
     # The prompt shows the status of a failed command, and only then.
     step("status of a failed command", b"false\r", "\u2717 1")
     new_prompt("no status after success", b"true\r", " > ", absent="\u2717")

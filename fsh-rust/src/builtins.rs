@@ -17,7 +17,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILTIN_NAMES: &[&str] = &[
     "exit", "echo", "type", "pwd", "cd", "ls", "dir", "alias", "unalias", "clear", "cls",
     "history", "fshrc", "trash", "neofetch", "bookmarks", "search", "helps", "source", "fsh",
-    "export", "unset", "jobs", "fg", "bg",
+    "export", "unset", "jobs", "fg", "bg", "exec", "command", "umask", "wait",
 ];
 
 /// True when `name` is handled inside the shell process.
@@ -26,7 +26,8 @@ pub fn is_builtin(name: &str) -> bool {
         name,
         "exit" | "echo" | "type" | "pwd" | "cd" | "alias" | "unalias" | "clear" | "cls"
             | "source" | "fshrc" | "fsh" | "bookmarks" | "history" | "trash" | "neofetch"
-            | "search" | "helps" | "export" | "unset" | "jobs" | "fg" | "bg"
+            | "search" | "helps" | "export" | "unset" | "jobs" | "fg" | "bg" | "exec"
+            | "command" | "umask" | "wait"
     )
 }
 
@@ -34,7 +35,20 @@ pub fn is_builtin(name: &str) -> bool {
 /// (`alias | grep x`). `echo` is left out: in a pipeline it is the system
 /// program, which knows `-n` and `-e`.
 pub fn prints_text(name: &str) -> bool {
-    matches!(name, "pwd" | "type" | "alias" | "export" | "jobs" | "neofetch" | "fsh")
+    matches!(
+        name,
+        "pwd" | "type" | "alias" | "export" | "jobs" | "neofetch" | "fsh" | "history" | "command" | "umask"
+    )
+}
+
+/// Runs a builtin whose output does not go to the terminal (a pipe or a
+/// file). Only `history` differs: it prints the command history as text
+/// where at the terminal it opens the activity log.
+pub fn run_piped(name: &str, args: &[String], sh: &mut Shell, out: &mut dyn Write) -> i32 {
+    match name {
+        "history" => history_text(args, sh, out),
+        _ => run(name, args, sh, out),
+    }
 }
 
 /// True when `argv` should run inside the shell. `ls` and `dir` open the file
@@ -83,9 +97,14 @@ pub fn run(name: &str, args: &[String], sh: &mut Shell, out: &mut dyn Write) -> 
             std::process::exit(code);
         }
         "echo" => {
-            let _ = writeln!(out, "{}", args.join(" "));
+            let _ = out.write_all(echo_text(args).as_bytes());
             0
         }
+        "umask" => umask(args, out),
+        "wait" => crate::executor::wait_jobs(args, sh),
+        "command" => command_v(args, sh, out),
+        // `exec` is run by the executor, which holds its redirects.
+        "exec" => 0,
         "pwd" => match std::env::current_dir() {
             Ok(dir) => {
                 let _ = writeln!(out, "{}", dir.display());
@@ -298,6 +317,166 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// What `echo` prints. `-n` leaves out the newline, `-e` turns on the
+/// backslash escapes and `-E` turns them off again; anything else, and
+/// everything after the first word that is not an option, is text.
+fn echo_text(args: &[String]) -> String {
+    let mut newline = true;
+    let mut escapes = false;
+    let mut rest = args;
+    while let Some(arg) = rest.first() {
+        let flags = match arg.strip_prefix('-') {
+            Some(f) if !f.is_empty() && f.chars().all(|c| matches!(c, 'n' | 'e' | 'E')) => f,
+            _ => break,
+        };
+        for c in flags.chars() {
+            match c {
+                'n' => newline = false,
+                'e' => escapes = true,
+                _ => escapes = false,
+            }
+        }
+        rest = &rest[1..];
+    }
+
+    let text = rest.join(" ");
+    let mut out = String::new();
+    if escapes {
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('a') => out.push('\x07'),
+                Some('b') => out.push('\x08'),
+                Some('e') => out.push('\x1b'),
+                Some('f') => out.push('\x0c'),
+                Some('v') => out.push('\x0b'),
+                Some('\\') => out.push('\\'),
+                // `\c` ends the output right there, newline included.
+                Some('c') => return out,
+                Some(kind @ ('0' | 'x')) => {
+                    let (radix, max) = if kind == '0' { (8, 3) } else { (16, 2) };
+                    let mut value = 0u32;
+                    let mut digits = 0;
+                    while digits < max {
+                        match chars.peek().and_then(|d| d.to_digit(radix)) {
+                            Some(d) => {
+                                value = value * radix + d;
+                                digits += 1;
+                                chars.next();
+                            }
+                            None => break,
+                        }
+                    }
+                    if kind == 'x' && digits == 0 {
+                        out.push_str("\\x");
+                    } else if let Some(ch) = char::from_u32(value) {
+                        out.push(ch);
+                    }
+                }
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        }
+    } else {
+        out = text;
+    }
+    if newline {
+        out.push('\n');
+    }
+    out
+}
+
+/// `umask` prints the mask for new files, `umask 022` sets it.
+fn umask(args: &[String], out: &mut dyn Write) -> i32 {
+    match args.first() {
+        None => {
+            // The only way to read it is to set it, so it is put straight back.
+            let current = unsafe { libc::umask(0) };
+            unsafe { libc::umask(current) };
+            let _ = writeln!(out, "{:04o}", current);
+            0
+        }
+        Some(arg) => match u32::from_str_radix(arg, 8) {
+            Ok(mask) if mask <= 0o777 => {
+                unsafe { libc::umask(mask as libc::mode_t) };
+                0
+            }
+            _ => {
+                eprintln!("fsh: umask: {}: octal number out of range", arg);
+                1
+            }
+        },
+    }
+}
+
+/// `command -v name` says what `name` would run: the alias, the builtin's
+/// name, or the path of the program. `command name ...`, which runs the
+/// program past any alias and the file browser, is done by the executor.
+fn command_v(args: &[String], sh: &Shell, out: &mut dyn Write) -> i32 {
+    let Some(flag) = args.first() else {
+        return 0;
+    };
+    if flag != "-v" && flag != "-V" {
+        eprintln!("fsh: command: {}: invalid option", flag);
+        return 2;
+    }
+    let mut code = 0;
+    for name in &args[1..] {
+        if let Some(value) = aliases::get(&sh.aliases, name) {
+            let _ = writeln!(out, "alias {}='{}'", name, value);
+        } else if BUILTIN_NAMES.contains(&name.as_str()) {
+            let _ = writeln!(out, "{}", name);
+        } else if name.contains('/') && crate::exec_cache::is_executable(Path::new(name)) {
+            let _ = writeln!(out, "{}", name);
+        } else if let Some(full) = find_in_path(name) {
+            let _ = writeln!(out, "{}", full.display());
+        } else {
+            code = 1;
+        }
+    }
+    code
+}
+
+/// The command history as numbered lines, oldest first; `history 10` gives
+/// the last ten.
+fn history_text(args: &[String], sh: &Shell, out: &mut dyn Write) -> i32 {
+    let total = sh.history.len();
+    let count = match args.first() {
+        None => total,
+        Some(arg) => match arg.parse::<usize>() {
+            Ok(n) => n.min(total),
+            Err(_) => {
+                eprintln!("fsh: history: {}: numeric argument required", arg);
+                return 1;
+            }
+        },
+    };
+    // The list is kept newest first.
+    for (i, entry) in sh.history[..count].iter().enumerate().rev() {
+        let _ = writeln!(out, "{:>5}  {}", total - i, entry.cmd);
+    }
+    0
+}
+
+/// The program `name` would start, looked up the way the system does.
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    if name.contains('/') {
+        let path = PathBuf::from(name);
+        return crate::exec_cache::is_executable(&path).then_some(path);
+    }
+    find_in_path(name).filter(|p| crate::exec_cache::is_executable(p))
+}
+
 fn type_of(args: &[String], sh: &Shell, out: &mut dyn Write) -> i32 {
     let target = match args.first() {
         Some(t) => t,
@@ -508,6 +687,25 @@ fn fshrc_cmd(args: &[String], sh: &mut Shell, out: &mut dyn Write) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn echo_options_and_escapes() {
+        assert_eq!(echo_text(&words(&["a", "b"])), "a b\n");
+        assert_eq!(echo_text(&words(&["-n", "a"])), "a");
+        assert_eq!(echo_text(&words(&["-e", "a\\tb\\n"])), "a\tb\n\n");
+        assert_eq!(echo_text(&words(&["-ne", "x\\x41\\0101"])), "xAA");
+        assert_eq!(echo_text(&words(&["-e", "one\\ctwo"])), "one");
+        // Without -e a backslash is only a backslash.
+        assert_eq!(echo_text(&words(&["a\\nb"])), "a\\nb\n");
+        // Not options: printed as they are.
+        assert_eq!(echo_text(&words(&["-x", "a"])), "-x a\n");
+        assert_eq!(echo_text(&words(&["-"])), "-\n");
+        assert_eq!(echo_text(&words(&["a", "-n"])), "a -n\n");
+    }
 
     #[test]
     fn strip_quotes_only_when_paired() {

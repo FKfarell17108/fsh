@@ -11,6 +11,10 @@
 //! command is shown in grey after the cursor as a suggestion. Right or End
 //! takes all of it, Ctrl+Right or Alt+F takes one word.
 //!
+//! Text removed with Ctrl+U, Ctrl+K, Ctrl+W or Alt+D is kept and Ctrl+Y puts
+//! it back. Alt+. inserts the last word of the previous command; pressed
+//! again it goes one command further back.
+//!
 //! Pasted text is put on the line and never run by itself (bracketed paste):
 //! Node's readline runs every pasted line as soon as it arrives.
 //!
@@ -27,6 +31,7 @@ use crate::shell::Shell;
 use crate::term::{self, RawMode, WINCH};
 use std::io::Write;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use unicode_width::UnicodeWidthChar;
 
 pub enum Hotkey {
@@ -91,6 +96,48 @@ struct Editor<'a> {
     saved: Vec<char>,
     /// False once the line is final, so no suggestion is left on the screen.
     suggesting: bool,
+    /// While Alt+. is being pressed: the history entry the inserted word
+    /// came from and how many characters it is.
+    last_arg: Option<(usize, usize)>,
+}
+
+/// The text last removed with a kill key, for Ctrl+Y. It outlives the line
+/// it was cut from, so it can be put back on a later one.
+static KILLED: Mutex<Vec<char>> = Mutex::new(Vec::new());
+
+fn remember_killed(text: Vec<char>) {
+    if text.is_empty() {
+        return;
+    }
+    if let Ok(mut slot) = KILLED.lock() {
+        *slot = text;
+    }
+}
+
+/// The last word of a command line, quotes and backslashes kept so that it
+/// can be put on another line as it is.
+fn last_word(cmd: &str) -> Option<&str> {
+    let cmd = cmd.trim_end();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            Some(_) => {}
+            None if c == '\\' => {
+                chars.next();
+            }
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => start = i + c.len_utf8(),
+            None => {}
+        }
+    }
+    let word = &cmd[start..];
+    (!word.is_empty()).then_some(word)
 }
 
 /// The rest of the newest history command that starts with `line` and whose
@@ -260,6 +307,26 @@ impl<'a> Editor<'a> {
         true
     }
 
+    /// Alt+.: puts the last word of the previous command at the cursor, and
+    /// on the next press replaces it with the one from the command before.
+    fn insert_last_arg(&mut self) {
+        let from = self.last_arg.map_or(0, |(index, _)| index + 1);
+        let found = (from..self.sh.history.len())
+            .find_map(|i| last_word(&self.sh.history[i].cmd).map(|word| (i, word.to_string())));
+        let Some((index, word)) = found else {
+            return;
+        };
+        if let Some((_, len)) = self.last_arg {
+            self.buf.drain(self.pos - len..self.pos);
+            self.pos -= len;
+        }
+        let word: Vec<char> = word.chars().collect();
+        let len = word.len();
+        self.buf.splice(self.pos..self.pos, word);
+        self.pos += len;
+        self.last_arg = Some((index, len));
+    }
+
     /// Up: the next older command that starts with what was typed.
     fn history_prev(&mut self) {
         let prefix: String = match self.hist_index {
@@ -401,6 +468,7 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
         hist_index: None,
         saved: Vec::new(),
         suggesting: true,
+        last_arg: None,
     };
     WINCH.store(false, Ordering::Relaxed);
     write_out(PASTE_ON);
@@ -416,12 +484,16 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
                 | Key::Paste
                 | Key::Backspace
                 | Key::Delete
-                | Key::Ctrl('w' | 'u' | 'k' | 'd')
+                | Key::Ctrl('w' | 'u' | 'k' | 'd' | 'y')
                 | Key::AltBackspace
                 | Key::WordDelete
-                | Key::Alt('d')
+                | Key::Alt('d' | '.')
         ) {
             ed.hist_index = None;
+        }
+        // Alt+. only goes further back while nothing else is pressed.
+        if key != Key::Alt('.') {
+            ed.last_arg = None;
         }
         let hotkey = match key {
             Key::Resize => None,
@@ -504,22 +576,33 @@ pub fn read_line(prompt: &str, sh: &Shell, initial: &str) -> ReadResult {
             }
             Key::Ctrl('w') | Key::AltBackspace => {
                 let start = ed.word_left();
-                ed.buf.drain(start..ed.pos);
+                remember_killed(ed.buf.drain(start..ed.pos).collect());
                 ed.pos = start;
                 None
             }
             Key::WordDelete | Key::Alt('d') => {
                 let end = ed.word_right();
-                ed.buf.drain(ed.pos..end);
+                remember_killed(ed.buf.drain(ed.pos..end).collect());
                 None
             }
             Key::Ctrl('u') => {
-                ed.buf.drain(..ed.pos);
+                remember_killed(ed.buf.drain(..ed.pos).collect());
                 ed.pos = 0;
                 None
             }
             Key::Ctrl('k') => {
-                ed.buf.truncate(ed.pos);
+                remember_killed(ed.buf.drain(ed.pos..).collect());
+                None
+            }
+            Key::Ctrl('y') => {
+                let text = KILLED.lock().map(|slot| slot.clone()).unwrap_or_default();
+                let at = ed.pos;
+                ed.pos += text.len();
+                ed.buf.splice(at..at, text);
+                None
+            }
+            Key::Alt('.') => {
+                ed.insert_last_arg();
                 None
             }
             Key::Up | Key::Ctrl('p') => {
@@ -610,6 +693,17 @@ mod tests {
         assert_eq!(history_step(&h, Some(2), false, "git", "git stash pop"), Some(0));
         assert_eq!(history_step(&h, Some(0), false, "git", "git status"), None);
         assert_eq!(history_step(&h, None, true, "zz", "zz"), None);
+    }
+
+    #[test]
+    fn last_word_of_a_command() {
+        assert_eq!(last_word("mkdir new-dir"), Some("new-dir"));
+        assert_eq!(last_word("cp a.txt  b.txt  "), Some("b.txt"));
+        assert_eq!(last_word("ls"), Some("ls"));
+        assert_eq!(last_word("cat \"my file.txt\""), Some("\"my file.txt\""));
+        assert_eq!(last_word("cat my\\ file.txt"), Some("my\\ file.txt"));
+        assert_eq!(last_word("echo 'a b' c"), Some("c"));
+        assert_eq!(last_word("   "), None);
     }
 
     #[test]

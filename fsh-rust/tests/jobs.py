@@ -133,6 +133,21 @@ def main():
     step("done is reported", b"\r", ["[1]+  Done", "true"], wait=0.8)
     step("no current job", b"fg\r", "no current job")
 
+    # --- wait ---------------------------------------------------------------
+    step("job to wait for", b"sleep 1.2 &\r", "[1] ")
+    out = step("wait returns when it ends", b"wait; echo waited=$?\r", "waited=0", wait=2.5)
+    step("nothing left after wait", b"jobs\r", absent=["Running", "Done"])
+    step("status of the waited job", b"sh -c 'sleep 1.5; exit 4' &\r", "[1] ")
+    step("wait gives its status", b"wait %1; echo waited=$?\r", "waited=4", wait=2.5)
+    step("long job to wait for", b"sleep 37 &\r", "[1] ")
+    step("wait blocks", b"wait; echo wait-over\r", absent="\nwait-over", wait=0.8)
+    step("ctrl+c ends the wait only", CTRL_C, ["\nwait-over", "work > "])
+    step("the job is still running", b"jobs\r", ["[1]+  Running", "sleep 37"])
+    step("kill it", b"kill %1\r")
+    step("it is reported", b"\r", ["[1]+  Terminated", "sleep 37"], wait=0.8)
+    # `command ls` is the system program, not the file browser.
+    step("command ls", b"command ls\r", ["a.md", "c.txt", "work > "])
+
     # --- a program that reads the terminal ----------------------------------
     step("cat owns the terminal", b"cat\r")
     out = step("cat echoes a line", b"hello-cat\r", "hello-cat")

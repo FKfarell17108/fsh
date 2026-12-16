@@ -556,12 +556,25 @@ fn run_pipeline(pipeline: &Pipeline, sh: &mut Shell) {
         .map(|cmd| (expand_argv(cmd, sh), cmd))
         .collect();
 
+    // `command name ...` runs `name` itself: an alias was not expanded
+    // (the word after `command` is not where a command starts), and `ls`
+    // and `dir` are the system programs, not the file browser.
+    let mut stages = stages;
+    let mut plain = false;
+    for (argv, _) in stages.iter_mut() {
+        while argv.len() > 1 && argv[0] == "command" && !argv[1].starts_with('-') {
+            argv.remove(0);
+            plain = true;
+        }
+    }
+
     if let [(argv, cmd)] = stages.as_slice() {
         if argv.is_empty() {
             run_assignments(cmd, sh);
             return;
         }
-        if run_builtin(argv, cmd, sh) {
+        let browser = plain && matches!(argv[0].as_str(), "ls" | "dir");
+        if !browser && run_builtin(argv, cmd, sh) {
             return;
         }
     }
@@ -612,16 +625,10 @@ fn run_builtin(argv: &[String], cmd: &Command, sh: &mut Shell) -> bool {
         Out::File(file) => Some(StderrSwap::to(file.as_raw_fd())),
         Out::Other => Some(StderrSwap::to(libc::STDOUT_FILENO)),
     };
-    let code = match redirs.stdout {
-        Out::File(mut file) => builtins::run(&argv[0], &argv[1..], sh, &mut file),
-        Out::Other => builtins::run(&argv[0], &argv[1..], sh, &mut io::stderr()),
-        Out::Default => {
-            let stdout = io::stdout();
-            let mut lock = stdout.lock();
-            let code = builtins::run(&argv[0], &argv[1..], sh, &mut lock);
-            let _ = lock.flush();
-            code
-        }
+    let code = if argv[0] == "exec" {
+        exec_program(&argv[1..], redirs.stdin, redirs.stdout, sh.job_control)
+    } else {
+        run_builtin_with(argv, redirs.stdout, sh)
     };
 
     for (name, previous) in saved {
@@ -632,6 +639,76 @@ fn run_builtin(argv: &[String], cmd: &Command, sh: &mut Shell) -> bool {
     }
     sh.last_exit = code;
     true
+}
+
+/// `exec program ...`: the program takes the place of the shell. Only comes
+/// back when it could not be started.
+fn exec_program(argv: &[String], stdin: Option<File>, stdout: Out, job_control: bool) -> i32 {
+    let Some(name) = argv.first() else {
+        return 0;
+    };
+    // Looked up first: once the shell has let go of its signal handling and
+    // its output, there is little left to come back to.
+    let Some(program) = builtins::find_program(name) else {
+        let missing = if name.contains('/') { !std::path::Path::new(name).exists() } else { true };
+        if missing {
+            eprintln!("fsh: exec: {}: not found", name);
+            return 127;
+        }
+        eprintln!("fsh: exec: {}: Permission denied", name);
+        return 126;
+    };
+
+    let mut cmd = OsCommand::new(&program);
+    cmd.arg0(name).args(&argv[1..]);
+    if let Some(file) = stdin {
+        cmd.stdin(Stdio::from(file));
+    }
+    match stdout {
+        Out::File(file) => {
+            cmd.stdout(Stdio::from(file));
+        }
+        Out::Other => unsafe {
+            cmd.pre_exec(|| {
+                libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO);
+                Ok(())
+            });
+        },
+        Out::Default => {}
+    }
+
+    // What the shell ignores stays ignored across exec unless it is undone.
+    const OWN: [libc::c_int; 5] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
+    for sig in OWN {
+        unsafe { libc::signal(sig, libc::SIG_DFL) };
+    }
+    show_cursor();
+    let error = cmd.exec();
+
+    term::install_signals();
+    if job_control {
+        for sig in [libc::SIGTTIN, libc::SIGTTOU] {
+            unsafe { libc::signal(sig, libc::SIG_IGN) };
+        }
+    }
+    eprintln!("fsh: exec: {}: {}", name, io_error_text(&error));
+    126
+}
+
+/// Runs a builtin with its output going where the redirects say.
+fn run_builtin_with(argv: &[String], stdout: Out, sh: &mut Shell) -> i32 {
+    let code = match stdout {
+        Out::File(mut file) => builtins::run_piped(&argv[0], &argv[1..], sh, &mut file),
+        Out::Other => builtins::run_piped(&argv[0], &argv[1..], sh, &mut io::stderr()),
+        Out::Default => {
+            let stdout = io::stdout();
+            let mut lock = stdout.lock();
+            let code = builtins::run(&argv[0], &argv[1..], sh, &mut lock);
+            let _ = lock.flush();
+            code
+        }
+    };
+    code
 }
 
 /// Starts every stage of a pipeline as one job, then waits for it or leaves
@@ -689,7 +766,7 @@ fn run_job(stages: &[(Vec<String>, &Command)], background: bool, sh: &mut Shell)
                 Out::File(file) => Some(StderrSwap::to(file.as_raw_fd())),
                 _ => None,
             };
-            finish(builtins::run(&argv[0], &argv[1..], sh, &mut text));
+            finish(builtins::run_piped(&argv[0], &argv[1..], sh, &mut text));
             match (redirs.stdout, pipe_out.take()) {
                 (Out::File(mut file), _) => {
                     let _ = file.write_all(&text);
@@ -860,6 +937,68 @@ pub fn list_jobs(sh: &mut Shell, out: &mut dyn Write) -> i32 {
         let _ = writeln!(out, "[{}]{}  {:<10}  {}{}", job.id, mark, state, job.cmd, tail);
     }
     0
+}
+
+/// The `wait` builtin: waits for background jobs to end. Without arguments
+/// it is every running job; otherwise each `%N` or process id given. Ctrl+C
+/// ends the wait, not the jobs. Returns the status of the last job waited for.
+pub fn wait_jobs(args: &[String], sh: &mut Shell) -> i32 {
+    reap_background(sh);
+
+    let mut ids: Vec<usize> = Vec::new();
+    if args.is_empty() {
+        ids.extend(sh.jobs.iter().filter(|j| j.state == JobState::Running).map(|j| j.id));
+    }
+    let mut code = 0;
+    for arg in args {
+        let found = match arg.parse::<i32>() {
+            Ok(pid) => sh.jobs.iter().position(|j| j.pids.contains(&pid)),
+            Err(_) => find_job(sh, Some(arg), false).ok(),
+        };
+        match found {
+            Some(index) => ids.push(sh.jobs[index].id),
+            None => {
+                eprintln!("fsh: wait: {}: not a job of this shell", arg);
+                code = 127;
+            }
+        }
+    }
+
+    for id in ids {
+        loop {
+            let Some(index) = sh.jobs.iter().position(|j| j.id == id) else {
+                break;
+            };
+            let job = &mut sh.jobs[index];
+            if job.state == JobState::Stopped {
+                eprintln!("fsh: wait: job {} is stopped", id);
+                code = 1;
+                break;
+            }
+            let target = if job.pgid > 0 { -job.pgid } else { job.pids[0] };
+            let mut status: libc::c_int = 0;
+            let pid = unsafe { libc::waitpid(target, &mut status, libc::WUNTRACED) };
+            if pid < 0 {
+                if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    // Ctrl+C: the jobs go on, the wait does not.
+                    println!();
+                    return 130;
+                }
+                job.pids.clear();
+            } else if libc::WIFSTOPPED(status) {
+                job.state = JobState::Stopped;
+                continue;
+            } else {
+                mark_ended(job, pid, status);
+            }
+            if job.pids.is_empty() {
+                code = job.last_code;
+                sh.jobs.remove(index);
+                break;
+            }
+        }
+    }
+    code
 }
 
 /// The `fg` and `bg` builtins: continues a job, in the foreground or not.

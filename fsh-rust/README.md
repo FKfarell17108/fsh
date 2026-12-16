@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.3.1
+# FSH: Rust Edition v3.4.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -30,7 +30,7 @@ The goal of the port was simple: every screen, every key and every data file of 
 | Third-party code | npm dependency tree | None | 3 small crates (`libc`, `unicode-width`, `serde_json`) |
 | Memory safety | Managed by Node | Manual (out-of-bounds reads were found) | Checked by the compiler |
 | Terminal for `vim`, `ssh`, ... | Emulated through a PTY layer | PTY layer | The child uses the real terminal |
-| Automated tests | None | None | 98 unit tests + 5 terminal-driven suites |
+| Automated tests | None | None | 100 unit tests + 5 terminal-driven suites |
 
 **Compared to TypeScript:** same features and same data files, without Node, and without the bugs listed below.
 
@@ -186,13 +186,17 @@ The Rust edition has every feature of the original. This is the summary; the per
 |---|---|
 | `ls` | File browser: grid, preview, git status, search |
 | `dir` | The same browser, folders only |
-| `cd`, `pwd`, `echo`, `type`, `exit` | The usual; `cd -` returns to the previous folder |
+| `cd`, `pwd`, `echo`, `type`, `exit` | The usual; `cd -` returns to the previous folder, `echo` knows `-n` and `-e` |
+| `command name` | Run the program itself, past an alias or the file browser; `command -v name` says what a name would run |
+| `exec program` | Replace the shell with another program |
+| `wait` | Wait for background jobs (all, `%N` or a process id); Ctrl+C stops waiting |
+| `umask` | Show or set the permission mask for new files |
 | `export` / `unset` | Set, list or remove environment variables |
 | `jobs`, `fg`, `bg` | List jobs; continue one in the foreground or background |
 | `kill %N` | End a job by its number |
 | `clear` / `cls` | Clear the screen and scrollback |
 | `alias` / `unalias` | Manage aliases |
-| `history` | Activity log (also Ctrl+H) |
+| `history` | Activity log (also Ctrl+H); in a pipe or with a redirect, the command history as text (`history \| grep git`) |
 | `search` | Fuzzy search (also Ctrl+R) |
 | `bookmarks` | Bookmark picker (also Ctrl+B) |
 | `trash` | Trash manager |
@@ -222,11 +226,27 @@ The Rust edition has every feature of the original. This is the summary; the per
 - Up and Down only walk through the commands that start with what is already typed
 - Suggestion from history in grey after the cursor: Right or End takes all of it, Ctrl+Right or Alt+F one word; a command that cannot run is never suggested
 - A command typed with a space in front is run but not saved to the history or the activity log
+- Ctrl+Y puts back the text last removed with Ctrl+U, Ctrl+K, Ctrl+W or Alt+D
+- Alt+. inserts the last word of the previous command; pressed again, of the one before
 - UTF-8 input and wrapping of long lines
 
 ---
 
 ## Changelog
+
+### v3.4.0 - Builtins and Keys
+
+- `command name ...` runs the program itself: an alias is not applied, and `command ls` is the system `ls`, not the file browser. `command -v name` prints what a name would run (the alias, the builtin, or the path) and fails when there is nothing.
+- `exec program ...` replaces the shell with the program, with redirects applied. A program that does not exist is reported and the shell stays.
+- `wait` waits for every running background job, `wait %1` or `wait 1234` for one of them, and returns its exit status. Ctrl+C ends the wait and leaves the jobs running.
+- `umask` shows the permission mask for new files, `umask 027` sets it.
+- `echo -n` leaves out the newline and `echo -e` reads backslash escapes (`\n`, `\t`, `\e`, `\0NNN`, `\xHH`, `\c`).
+- `history` prints the command history as numbered text when its output is piped or redirected (`history | grep git`, `history 20 > last.txt`). Typed by itself it still opens the activity log.
+- Ctrl+Y puts back the text last removed with Ctrl+U, Ctrl+K, Ctrl+W or Alt+D, also on a later line.
+- Alt+. inserts the last word of the previous command; pressed again it is replaced by the last word of the command before that.
+- 2 new unit tests, 25 new smoke checks and 20 new terminal-driven checks.
+
+---
 
 ### v3.3.1 - Suggestions
 
