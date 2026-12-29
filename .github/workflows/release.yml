@@ -4,9 +4,13 @@ name: release
 # x86_64 and aarch64 Linux, and publishes them as a GitHub release with a
 # SHA256SUMS file. The release text is the version's changelog entry in
 # fsh-rust/README.md. The installer and `fsh update` read these releases.
+#
+# Started by hand (Actions > release > Run workflow) it is a dry run: the
+# same tests, builds, checksums and release text, with nothing published.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,9 +35,10 @@ jobs:
       run:
         working-directory: fsh-rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
@@ -58,7 +63,7 @@ jobs:
           test "$("$bin" -c 'echo ok')" = ok
           cp "$bin" "${{ matrix.asset }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: fsh-rust/${{ matrix.asset }}
@@ -70,9 +75,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -83,12 +88,15 @@ jobs:
           sha256sum fsh-* > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Release text
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          title="$(.github/scripts/release-notes.sh "$version" title)"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' fsh-rust/Cargo.toml | head -1)"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TITLE=$(.github/scripts/release-notes.sh "$version" title)" >> "$GITHUB_ENV"
           .github/scripts/release-notes.sh "$version" body > notes.md
           {
             echo
@@ -98,7 +106,15 @@ jobs:
             echo
             echo "**Update:** \`fsh update\`"
           } >> notes.md
+          echo "fsh v$version - $(.github/scripts/release-notes.sh "$version" title)"
+          cat notes.md
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "fsh v$version - $title" \
+            --title "fsh v$VERSION - $TITLE" \
             --notes-file notes.md \
             --verify-tag
