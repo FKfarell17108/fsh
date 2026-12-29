@@ -50,6 +50,7 @@ def main():
     env = dict(os.environ, HOME=home, SHELL="/bin/sh", TERM="xterm-256color")
     env["FSH_ENV_SYNC"] = "1"
     env.pop("NO_COLOR", None)
+    env["FSH_UPDATE"] = "off"  # no update check over the network
 
     pid, fd = pty.fork()
     if pid == 0:

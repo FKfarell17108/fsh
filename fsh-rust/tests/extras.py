@@ -77,6 +77,10 @@ def main():
     env["PATH"] = fake_bin + ":" + env.get("PATH", "/usr/bin:/bin")
     env["FSH_ENV_SYNC"] = "1"
     env.pop("NO_COLOR", None)
+    # The daily update check reads a file here instead of asking GitHub.
+    release_file = os.path.join(home, "latest.json")
+    env["FSH_UPDATE_API"] = "file://" + release_file
+    env.pop("FSH_UPDATE", None)
 
     fd = spawn(work, env)
     failures = []
@@ -210,6 +214,59 @@ def main():
     check(f"neofetch missing at startup: {first[-300:]!r}", "Kernel" in first and "fsh v" in first)
     os.write(fd, b"\x04")
     time.sleep(0.3)
+    os.close(fd)
+
+    # --- update notice ----------------------------------------------------
+    cache = os.path.join(home, ".cache", "fsh", "update.json")
+
+    def start(extra=None):
+        e = dict(env, **(extra or {}))
+        fd = spawn(work, e)
+        text = read_available(fd, 1.0)
+        os.write(fd, b"\x04")
+        time.sleep(0.3)
+        os.close(fd)
+        return text
+
+    def cached():
+        try:
+            with open(cache) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    # The terminals above already checked (and found no release file), which
+    # holds for a day. Without that answer the next terminal asks again.
+    check("earlier terminals checked once", os.path.exists(cache) and not cached().get("version"))
+    os.remove(cache)
+    with open(release_file, "w") as f:
+        json.dump({"tag_name": "v99.0.0", "name": "fsh v99.0.0 - Big One",
+                   "body": "- first thing\n- second thing\n- third\n- fourth\n\n---\n\ninstall line"}, f)
+    first = start()
+    check(f"update notice before any check: {first[-300:]!r}", "is available" not in first)
+    for _ in range(20):
+        if cached().get("version"):
+            break
+        time.sleep(0.2)
+    check(f"background check wrote {cached()!r}", cached().get("version") == "99.0.0")
+
+    # The next terminal tells about it, with the first lines of the changes.
+    first = start()
+    for text in ["fsh v99.0.0 is available", "Big One", "- first thing", "- third", "and 1 more", "fsh update"]:
+        check(f"update notice missing {text!r}: {first[-500:]!r}", text in first)
+    check("update notice shows the install lines", "install line" not in first)
+
+    first = start({"FSH_UPDATE": "off"})
+    check(f"update notice while FSH_UPDATE=off: {first[-300:]!r}", "is available" not in first)
+
+    # A checked release that is not newer says nothing; a fresh cache is not
+    # checked again.
+    with open(cache, "w") as f:
+        json.dump({"checked": int(time.time() * 1000), "version": "0.0.1", "title": "Old", "notes": "- x"}, f)
+    first = start()
+    check(f"update notice for an older release: {first[-300:]!r}", "is available" not in first)
+    time.sleep(0.5)
+    check("fresh cache was checked again", cached().get("version") == "0.0.1")
 
     if failures:
         print(f"extras: {len(failures)} FAILED")

@@ -177,6 +177,10 @@ alias gl='git log --oneline'
 # export FSH_PROMPT='{user}@{host} {path}{git}{time}{status}{arrow}'
 # Colours: text folder user host clock branch time arrow = a name or #RRGGBB
 # export FSH_COLORS='folder=cyan branch=#FF8800'
+
+# ── Updates (Rust edition) ────────────────────────────────────────────────────
+# A new terminal says when a newer fsh is out; `fsh update` installs it.
+# export FSH_UPDATE=off
 "
 }
 

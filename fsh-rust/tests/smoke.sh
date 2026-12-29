@@ -248,5 +248,50 @@ if [ -x /bin/bash ]; then
     rm -rf "$rchome"
 fi
 
+# fsh update, against a release made of files: the check and the downloads
+# go to file:// URLs, so no network is used. A copy of the binary is updated,
+# never the one under test.
+case "$(uname -m)" in
+    x86_64|aarch64) arch="$(uname -m)" ;;
+    *) arch="" ;;
+esac
+if [ -n "$arch" ] && command -v curl >/dev/null && command -v sha256sum >/dev/null; then
+    rel="$(mktemp -d)"
+    mkdir -p "$rel/v99.0.0"
+    printf '#!/bin/sh\necho "fsh v99.0.0 (rust)"\n' > "$rel/v99.0.0/fsh-$arch-linux"
+    (cd "$rel/v99.0.0" && sha256sum "fsh-$arch-linux" > SHA256SUMS)
+    printf '%s' '{"tag_name":"v99.0.0","name":"fsh v99.0.0 - Test","body":"- One change\n- Two change\n\n---\n\nInstall line"}' > "$rel/latest.json"
+    upd() { FSH_UPDATE_API="file://$rel/latest.json" FSH_UPDATE_BASE="file://$rel" "$@"; }
+
+    cp "$BIN" "$rel/fsh-copy"
+    actual="$(upd "$rel/fsh-copy" update --check 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+    case "$actual" in *"fsh v99.0.0 - Test"*"- One change"*"- Two change"*) r=ok ;; *) r="$actual" ;; esac
+    expect "update --check lists the changes" "$r" ok
+    case "$actual" in *"Install line"*) r=shown ;; *) r=hidden ;; esac
+    expect "update --check leaves out the install lines" "$r" hidden
+    expect "update --check installs nothing" "$("$rel/fsh-copy" --version)" "$("$BIN" --version)"
+
+    expect "update without a terminal asks for --yes" "$(upd "$rel/fsh-copy" update </dev/null >/dev/null 2>&1; echo $?)" 1
+
+    upd "$rel/fsh-copy" update --yes >/dev/null 2>&1
+    expect "update --yes installs the release" "$("$rel/fsh-copy" --version)" "fsh v99.0.0 (rust)"
+    expect "update leaves no temporary files" "$(ls -A "$rel" | grep -c '^\.fsh-update')" 0
+    expect "update writes the cache" "$(grep -o '"version":"99.0.0"' "$HOME/.cache/fsh/update.json")" '"version":"99.0.0"'
+
+    cp "$BIN" "$rel/fsh-copy"
+    echo "0000000000000000000000000000000000000000000000000000000000000000  fsh-$arch-linux" > "$rel/v99.0.0/SHA256SUMS"
+    expect "update refuses a wrong checksum" "$(upd "$rel/fsh-copy" update --yes >/dev/null 2>&1; echo $?)" 1
+    expect "and keeps the old binary" "$("$rel/fsh-copy" --version)" "$("$BIN" --version)"
+
+    current="$("$BIN" --version | sed 's/^fsh v\([^ ]*\).*/\1/')"
+    printf '{"tag_name":"v%s","name":"fsh v%s - Same","body":"- x"}' "$current" "$current" > "$rel/latest.json"
+    actual="$(upd "$rel/fsh-copy" update --yes 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -1)"
+    expect "update when already the latest" "$actual" "  fsh v$current is the latest version."
+
+    expect "update when the release cannot be read" "$(FSH_UPDATE_API="file://$rel/missing.json" "$rel/fsh-copy" update --yes >/dev/null 2>&1; echo $?)" 1
+    expect "update with an unknown option" "$("$rel/fsh-copy" update --nope >/dev/null 2>&1; echo $?)" 2
+    rm -rf "$rel"
+fi
+
 echo "passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]

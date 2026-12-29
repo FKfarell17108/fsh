@@ -97,6 +97,7 @@ def main():
     env["PATH"] = fake_bin + ":" + env.get("PATH", "/usr/bin:/bin")
     env["FSH_ENV_SYNC"] = "1"  # keep the PATH above; skip the login-shell sync
     env.pop("NO_COLOR", None)
+    env["FSH_UPDATE"] = "off"  # no update check over the network
 
     pid, fd = pty.fork()
     if pid == 0:

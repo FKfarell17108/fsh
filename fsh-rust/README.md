@@ -1,4 +1,4 @@
-# FSH: Rust Edition v3.10.1
+# FSH: Rust Edition v3.11.0
 
 > The FSH shell as a single native binary. A complete port of the TypeScript edition, with its bugs fixed.
 
@@ -179,6 +179,7 @@ The Rust edition has every feature of the original. This is the summary; the per
 - Aliases and environment variables from `~/.fshrc`
 - Interactive programs (`vim`, `nano`, `htop`, `ssh`, `sudo`) work as in any shell
 - `fsh -c "command"` runs one command line and exits
+- `fsh update` shows what a newer release changes and installs it; a new terminal says when one is out
 
 ### Builtin commands
 
@@ -242,6 +243,19 @@ The Rust edition has every feature of the original. This is the summary; the per
 ---
 
 ## Changelog
+
+### v3.11.0 - Updates
+
+- When a newer fsh is released, the next terminal that opens says so: the new version, its title and the first lines of what it changes. Nothing is installed until you ask for it.
+- `fsh update` shows everything the new version changes and asks before installing it. It downloads the binary for your machine (x86_64 or aarch64), checks it against the checksums published with the release, makes sure it starts, and only then replaces the old one. A download that does not match is thrown away and the old binary stays.
+- `fsh update --check` only shows what changed. `fsh update --yes` installs without asking, for scripts.
+- When fsh is installed in a folder you cannot write to (such as `/usr/local/bin`), `fsh update` says which `sudo` command to run instead.
+- The check runs at most once a day, in the background, so a terminal never waits for the network. It asks GitHub for the latest release and sends nothing else. `export FSH_UPDATE=off` in `~/.fshrc` turns the check and the notice off; `fsh update` still works when you type it.
+- `helps` has a new **Updates** section, and `fshrc init` writes the setting into a new file as a comment.
+- Releases are now published on GitHub for every version, as static binaries that run on any Linux distribution and on WSL.
+- 5 new unit tests, 12 new smoke checks and 13 new terminal-driven checks. They use a release made of local files, so no network is needed.
+
+---
 
 ### v3.10.1 - Installed Tools
 
@@ -516,6 +530,7 @@ Same files and formats as the TypeScript edition.
 | `~/.fsh_dirs` | Folders visited, for `z` (Rust edition only) | 300 |
 | `~/.fsh_open_with` | The application chosen last in "Open with", for files and for folders (Rust edition only) | 2 |
 | `~/.cache/fsh/login-env` | Cached login environment (Rust edition only) | - |
+| `~/.cache/fsh/update.json` | The latest release found by the daily update check, and when it was checked (Rust edition only) | 1 |
 
 ---
 

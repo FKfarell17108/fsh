@@ -37,6 +37,7 @@ mod term;
 mod trash;
 mod trash_view;
 mod tui;
+mod update;
 mod util;
 
 use line_editor::{Hotkey, ReadResult};
@@ -222,6 +223,8 @@ fn main() {
     match args.get(1).map(|a| a.as_str()) {
         Some("--internal-copy") => std::process::exit(desktop::copy_main(&args[2..])),
         Some("--internal-clipboard") => std::process::exit(desktop::clipboard_main()),
+        // `fsh update`: shows what a new release changes and installs it.
+        Some("update") => std::process::exit(update::update_main(&args[2..])),
         _ => {}
     }
 
@@ -256,6 +259,10 @@ fn main() {
         } else if neofetch::is_enabled() {
             neofetch::print(&mut std::io::stdout());
         }
+        // What the last daily check found, then the next check, which runs
+        // in the background and is for the next terminal.
+        update::print_notice(&mut std::io::stdout());
+        update::check_in_background();
     }
 
     std::env::set_var("FSH_IN_SHELL", "true");

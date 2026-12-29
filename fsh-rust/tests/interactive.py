@@ -47,6 +47,7 @@ def main():
 
     env = dict(os.environ, HOME=home, SHELL="/bin/sh", TERM="xterm-256color")
     env.pop("NO_COLOR", None)
+    env["FSH_UPDATE"] = "off"  # no update check over the network
     # A fixed name, so the folder reported to the terminal is known.
     env["WSL_DISTRO_NAME"] = "TestDistro"
     env.pop("FSH_NO_MARKS", None)
