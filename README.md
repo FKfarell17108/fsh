@@ -108,7 +108,8 @@ fsh/
 
 ---
 
-## Trademark Notice
+## License
 
-"FSH", "FK Shell", and related branding elements may be trademarks of Farell Kurniawan / FK Universe.
-Unauthorized use of the project identity, branding, or misleading forks may be restricted.
+FSH is licensed under the [Apache License, Version 2.0](LICENSE): you may use, change and share the code, including in your own projects, as long as you keep the license and the [NOTICE](NOTICE) file with it.
+
+The license covers the code, not the name. "FSH", "FK Shell" and the FSH logo belong to Farell Kurniawan / FK Universe. A fork or a modified version must not present itself as FSH or as an official edition of it.

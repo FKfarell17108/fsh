@@ -759,7 +759,6 @@ This standard reflects the long-term engineering direction of the FK Universe ec
 
 ---
 
-## Trademark Notice
+## License
 
-“FSH”, “FK Shell”, and related branding elements may be trademarks of Farell Kurniawan / FK Universe.  
-Unauthorized use of the project identity, branding, or misleading forks may be restricted.
+Apache License, Version 2.0. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE). The license covers the code; the names "FSH" and "FK Shell" and the FSH logo are not licensed with it.

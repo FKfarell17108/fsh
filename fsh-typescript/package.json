@@ -10,7 +10,7 @@
   },
   "keywords": [],
   "author": "Farell Kurniawan",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "type": "commonjs",
   "dependencies": {
     "chalk": "^5.6.2",

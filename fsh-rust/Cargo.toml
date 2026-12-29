@@ -3,6 +3,9 @@ name = "fsh"
 version = "3.10.1"
 edition = "2021"
 description = "FSH (FK Shell) - Rust edition"
+license = "Apache-2.0"
+repository = "https://github.com/FKfarell17108/fsh"
+homepage = "https://fsh.storsync.net"
 
 [dependencies]
 libc = "0.2"
