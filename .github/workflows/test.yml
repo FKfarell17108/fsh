@@ -43,6 +43,9 @@ jobs:
       - name: Smoke test
         run: bash tests/smoke.sh
 
+      - name: Installer
+        run: bash tests/installer.sh
+
       - name: Terminal-driven tests
         run: |
           for suite in interactive screens browser extras jobs; do

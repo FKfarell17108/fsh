@@ -501,7 +501,8 @@ Open a new terminal. If you use nvm, load it in the launcher before the last lin
 
 ```bash
 cargo test                    # unit tests
-bash tests/smoke.sh           # shell language, builtins, exit codes
+bash tests/smoke.sh           # shell language, builtins, exit codes, fsh update
+bash tests/installer.sh       # the one-line installer (../install.sh)
 python3 tests/interactive.py  # prompt, line editor, completion
 python3 tests/screens.py      # history manager, bookmarks, activity log
 python3 tests/browser.py      # ls / dir browser, file operations, undo
