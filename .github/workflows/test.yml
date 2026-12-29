@@ -1,0 +1,52 @@
+name: test
+
+# Every push and pull request runs all fsh-rust suites: unit tests, the
+# smoke test and the terminal-driven checks. The release workflow runs the
+# same job before it builds anything.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["site/**", "**.md"]
+  pull_request:
+    paths-ignore: ["site/**", "**.md"]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: fsh-rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fsh-rust/target
+          key: test-${{ runner.os }}-${{ hashFiles('fsh-rust/Cargo.lock') }}
+
+      - name: Unit tests
+        run: cargo test
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Smoke test
+        run: bash tests/smoke.sh
+
+      - name: Terminal-driven tests
+        run: |
+          for suite in interactive screens browser extras jobs; do
+            echo "::group::$suite"
+            timeout 600 python3 tests/$suite.py
+            echo "::endgroup::"
+          done
