@@ -1,12 +1,36 @@
 # FSH (FK Shell)
 
-> A custom Unix shell with a built-in TUI: file browser, fuzzy search, trash, history manager, bookmarks and more. Built for FK Universe.
+> An interactive Unix shell with a file browser, fuzzy search, trash and history built in. One static binary, no runtime, for Linux and WSL.
 
-FSH replaces bash/zsh as the everyday shell. On top of the usual shell features (pipes, redirection, `&&` / `||` / `;`, background jobs, variables, aliases) it ships a set of full-screen tools that open straight from the prompt, so common file work does not need a separate file manager.
-
-This repository holds every implementation of FSH. They are the same shell, with the same screens, keys and data files, written in different languages.
+FSH is a shell for everyday use in the terminal. On top of the usual shell features (pipes, redirection, `&&` / `||` / `;`, background jobs, variables, aliases) it ships a set of full-screen tools that open straight from the prompt: type `ls` and you get a file browser with a preview, git status, copy and paste, undo and a trash you can restore from.
 
 ---
+
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/FKfarell17108/fsh/main/install.sh | sh
+```
+
+The installer downloads the latest release for your machine, checks it against the published checksums and puts it in `~/.local/bin/fsh`. It needs no root. At the end it asks whether to make fsh your login shell; say no to just try it first by typing `fsh`.
+
+- **Runs on:** Linux on x86_64 or aarch64 (any distribution; the binary is static) and WSL on Windows. Not macOS.
+- **Needs:** `curl` to install and update. `git` for the git status in the prompt and the browser.
+- **Login shell later:** run the installer again with `--login-shell`. The launcher it sets up falls back to your previous shell anywhere fsh cannot run, so the account always has a working shell.
+- **Updates:** when a new version is out, the next terminal says so and lists what changed. `fsh update` shows everything and installs it after you say yes. `export FSH_UPDATE=off` in `~/.fshrc` turns the notice off.
+- **Uninstall:** `curl -fsSL https://raw.githubusercontent.com/FKfarell17108/fsh/main/install.sh | sh -s -- --uninstall` removes fsh and gives the login shell back. Your history and settings are kept unless you delete `~/.fshrc`, `~/.fsh_*` and `~/.cache/fsh`.
+
+To build from source instead, see [Build from source](#build-from-source).
+
+### Is it a replacement for bash scripts?
+
+No. FSH is made for typing at the prompt. It does not have `if`, `for`, `while` or functions, and `~/.fshrc` holds aliases and environment variables only. Scripts keep working as they always did: a script with `#!/bin/bash` (or `#!/bin/sh`) at the top is run by that shell, whatever your login shell is. Tools that add a line to `~/.bashrc` when you install them (nvm, cargo, ...) are picked up by fsh too.
+
+---
+
+## Editions
+
+This repository holds every implementation of FSH. They are the same shell, with the same screens, keys and data files, written in different languages.
 
 ## Editions
 
@@ -28,8 +52,8 @@ Use the **Rust edition**. It does everything the TypeScript edition does, starts
 |---|---|---|---|
 | Feature set | Complete (the reference) | Partial | Complete |
 | Needs at run time | Node.js + npm packages | Nothing | Nothing |
-| What gets installed | `dist/` + `node_modules/` | One binary | One binary (about 1.4 MB) |
-| Source size | about 8,800 lines | about 16,300 lines | about 12,200 lines |
+| What gets installed | `dist/` + `node_modules/` | One binary | One static binary (about 2 MB) |
+| Source size | about 8,800 lines | about 16,300 lines | about 18,000 lines |
 | Memory safety | Managed by Node | Manual | Checked by the compiler |
 | Automated tests | None | None | Unit tests + terminal-driven tests |
 | Known data-loss bugs | Some (fixed in Rust) | Yes | None known |
@@ -47,11 +71,14 @@ Use the **Rust edition**. It does everything the TypeScript edition does, starts
 | `search` / `Ctrl+R` | Fuzzy search over history, files, folders, builtins, aliases and programs |
 | `history` / `Ctrl+H` | Activity log of commands, file operations and trash actions |
 | `bookmarks` / `Ctrl+B` | Saved folders, one key away |
-| Prompt | Git branch and status, syntax colouring while typing, Tab completion with a picker |
+| Prompt | Git branch and status, syntax colouring while typing, suggestions from history, Tab completion that knows what a command takes; shape and colours set with `FSH_PROMPT` and `FSH_COLORS` |
+| `z` | Jump to a folder you visit often by a few of its letters; Alt+Left / Alt+Right go back and forward |
+| Desktop | `open`, `copy`, `clipboard`, and "Open with" in the browser; under WSL these use Windows and its applications |
+| `fsh update` | Shows what a new version changes and installs it; a new terminal says when one is out |
 | `helps` | Every key of every screen on one page |
 | `neofetch` | Startup banner with the FSH logo |
 
-The full description of each feature, with every key, is in the [TypeScript README](fsh-typescript/README.md#features). It applies to the Rust edition as well, except for the differences the Rust README lists.
+The full description of each feature, with every key, is in the [Rust README](fsh-rust/README.md#features) and its changelog, and inside the shell under `helps`.
 
 ---
 
@@ -71,16 +98,18 @@ Every edition reads and writes the same files, in the same format, so you can sw
 
 ---
 
-## Quick start (Rust edition)
+## Build from source
+
+You need a Rust toolchain from [rustup](https://rustup.rs).
 
 ```bash
-git clone git@github.com:FKfarell17108/fsh.git
+git clone https://github.com/FKfarell17108/fsh.git
 cd fsh/fsh-rust
 cargo build --release
 ./target/release/fsh
 ```
 
-Making it the login shell is described in the [Rust README](fsh-rust/README.md#setup).
+Installing a build of your own and making it the login shell is described in the [Rust README](fsh-rust/README.md#setup). Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md), and report security problems privately as [SECURITY.md](SECURITY.md) explains.
 
 ---
 
@@ -101,10 +130,14 @@ The terminal-driven tests in [`fsh-rust/tests/`](fsh-rust/tests/) only press key
 ```
 fsh/
 ├── README.md          this file
+├── install.sh         the one-line installer
 ├── fsh-rust/          Rust edition (active)
 ├── fsh-typescript/    TypeScript edition (original)
-└── fsh-c/             C edition (discontinued)
+├── fsh-c/             C edition (discontinued)
+└── .github/           tests on every push, releases for every v* tag
 ```
+
+A release is made by raising the version in `fsh-rust/Cargo.toml`, adding its entry to the changelog in `fsh-rust/README.md`, and pushing a tag of the same version (`v3.11.0`). The release workflow runs every test, builds static binaries for x86_64 and aarch64, and publishes them with their checksums and the changelog entry as the release text. Installed copies see it on their next daily check.
 
 ---
 

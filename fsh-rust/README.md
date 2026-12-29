@@ -441,6 +441,14 @@ The version continues from the TypeScript edition (2.2.1), since this is the sam
 
 ## Setup
 
+### Install a release
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/FKfarell17108/fsh/main/install.sh | sh
+```
+
+This installs the latest release as `~/.local/bin/fsh`, after checking its checksum, and offers to make it the login shell. `fsh update` keeps it up to date. The installer's options (`--login-shell`, `--version`, `--uninstall`) are described in the [main README](../README.md#install). The rest of this section is for building fsh yourself.
+
 ### Prerequisites
 
 - Linux or WSL
@@ -457,7 +465,7 @@ cargo build --release
 
 Leave with `exit` or Ctrl+D. Nothing is installed by this.
 
-### Install
+### Install your build
 
 ```bash
 ./install.sh

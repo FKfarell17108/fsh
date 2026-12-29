@@ -685,8 +685,8 @@ The navbar adapts: 1 row when ≤ 7 shortcuts fit, 2 rows otherwise. It collapse
 ### Install
 
 ```bash
-git clone https://github.com/FKfarell17108/fsh-typescript.git
-cd fsh-typescript
+git clone https://github.com/FKfarell17108/fsh.git
+cd fsh/fsh-typescript
 npm install
 npm run build
 ```
@@ -713,7 +713,8 @@ fi
 
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && source "$NVM_DIR/nvm.sh"
-exec node /home/farell/projects/shell/fsh-typescript/dist/main.js "$@"
+# Replace with the folder you cloned into.
+exec node /path/to/fsh/fsh-typescript/dist/main.js "$@"
 ```
 
 Make it executable, register it, and set as default:
