@@ -174,7 +174,7 @@ fn matching_paren(chars: &[char], start: usize) -> Option<usize> {
 fn parse_var(chars: &[char], i: usize, w: &mut WordBuilder, quoted: bool) -> usize {
     let next = chars.get(i + 1).copied();
     match next {
-        Some(c @ ('?' | '$' | '!')) => {
+        Some(c @ ('?' | '$' | '!' | '#' | '@' | '*' | '0'..='9')) => {
             w.flush();
             w.segs.push(Seg::Var(c.to_string()));
             i + 2
@@ -198,6 +198,10 @@ fn parse_var(chars: &[char], i: usize, w: &mut WordBuilder, quoted: bool) -> usi
                     Some(Seg::VarOr(name.to_string(), default.to_string()))
                 }
                 None if is_name(text) => Some(Seg::Var(text.to_string())),
+                None if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) => {
+                    let n = text.trim_start_matches('0');
+                    Some(Seg::Var(if n.is_empty() { "0" } else { n }.to_string()))
+                }
                 _ => None,
             });
             match (seg, close) {
@@ -836,6 +840,14 @@ mod tests {
         );
         assert_eq!(words("echo $$")[1].segs, vec![Seg::Var("$".to_string())]);
         assert_eq!(words("echo $!")[1].segs, vec![Seg::Var("!".to_string())]);
+        assert_eq!(words("echo $0")[1].segs, vec![Seg::Var("0".to_string())]);
+        assert_eq!(
+            words("echo $12")[1].segs,
+            vec![Seg::Var("1".to_string()), Seg::Lit("2".to_string())]
+        );
+        assert_eq!(words("echo ${12}")[1].segs, vec![Seg::Var("12".to_string())]);
+        assert_eq!(words("echo $#")[1].segs, vec![Seg::Var("#".to_string())]);
+        assert_eq!(words("echo \"$@\"")[1].segs, vec![Seg::Var("@".to_string())]);
         // Forms that are not supported stay as typed.
         assert_eq!(words("echo ${A%x}")[1].segs, vec![Seg::Lit("${A%x}".to_string())]);
     }

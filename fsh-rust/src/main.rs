@@ -235,9 +235,14 @@ fn main() {
     env_sync::sync_from_login_shell(false);
     fshrc::load(&mut sh);
 
-    // `fsh -c "command"` runs one command line and exits.
+    // `fsh -c "command" [name [args...]]` runs one command line and exits.
+    // Like sh, the word after the command is `$0` and the rest are `$1`...
     if args.get(1).map(|a| a.as_str()) == Some("-c") {
         std::env::set_var("FSH_IN_SHELL", "true");
+        if let Some(name) = args.get(3) {
+            sh.arg0 = name.clone();
+        }
+        sh.params = args.iter().skip(4).cloned().collect();
         if let Some(command) = args.get(2) {
             let line = clean_input(command);
             if !line.is_empty() {

@@ -47,6 +47,10 @@ pub struct Shell {
     /// Time spent waiting for foreground programs since the last prompt.
     /// Screens of fsh itself are not counted.
     pub waited: std::time::Duration,
+    /// `$0`: the shell's name, or the name given after `fsh -c 'command'`.
+    pub arg0: String,
+    /// `$1`, `$2`, ...: the words after that name in `fsh -c 'command' name a b`.
+    pub params: Vec<String>,
 }
 
 impl Shell {
@@ -60,6 +64,8 @@ impl Shell {
             last_bg_pid: 0,
             pending_prefill: None,
             waited: std::time::Duration::ZERO,
+            arg0: "fsh".to_string(),
+            params: Vec::new(),
         }
     }
 

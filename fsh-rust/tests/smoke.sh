@@ -231,6 +231,12 @@ check_code "syntax error" 'echo "x'   2
 check_code "success"      'true'      0
 check_code "signal"       'sh -c "kill -TERM \$\$"' 143
 
+# `fsh -c 'command' name args...`: name is $0, the rest are $1...
+expect "-c \$0 default" "$("$BIN" -c 'echo $0')" 'fsh'
+expect "-c parameters" "$("$BIN" -c 'echo $0 $1 $2 $# [$*]' me x y)" 'me x y 2 [x y]'
+expect "-c \"\$@\" keeps words" "$("$BIN" -c 'printf "<%s>" "$@"' me 'a b' c)" '<a b><c>'
+expect "-c \${10}" "$("$BIN" -c 'echo ${10} $10' me 1 2 3 4 5 6 7 8 9 ten)" 'ten 10'
+
 # A PATH line an installer wrote at the end of ~/.bashrc is seen, although
 # that file stops at its top for a shell that is not interactive, and what
 # it prints does not get in the way.

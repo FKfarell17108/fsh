@@ -59,6 +59,15 @@ fn var_value(name: &str, sh: &Shell) -> String {
         "$" => std::process::id().to_string(),
         "!" if sh.last_bg_pid > 0 => sh.last_bg_pid.to_string(),
         "!" => String::new(),
+        "0" => sh.arg0.clone(),
+        "#" => sh.params.len().to_string(),
+        "@" | "*" => sh.params.join(" "),
+        _ if name.chars().all(|c| c.is_ascii_digit()) => name
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| sh.params.get(n.wrapping_sub(1)))
+            .cloned()
+            .unwrap_or_default(),
         _ => std::env::var(name).unwrap_or_default(),
     }
 }
@@ -111,6 +120,12 @@ fn expand_text(word: &Word, sh: &Shell) -> String {
 /// unquoted word that expands to nothing, several for a wildcard that matches
 /// or an unquoted `$(...)` that printed several words.
 fn expand_fields(word: &Word, sh: &Shell) -> Vec<String> {
+    // `$@` on its own is each parameter as its own argument, none if empty.
+    if let [Seg::Var(name)] = word.segs.as_slice() {
+        if name == "@" {
+            return sh.params.clone();
+        }
+    }
     let mut fields: Vec<Vec<Pat>> = vec![Vec::new()];
     for seg in &word.segs {
         let last = fields.len() - 1;
