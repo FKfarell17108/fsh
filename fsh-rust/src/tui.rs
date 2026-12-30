@@ -210,20 +210,78 @@ fn key_block(key: &str, color: NavColor) -> String {
     sty(codes, &format!(" {} ", key))
 }
 
-fn render_nav_row(items: &[NavItem], cols: usize) -> String {
+fn nav_key_w(items: &[NavItem]) -> usize {
+    items.iter().map(|it| text_width(&it.key)).max().unwrap_or(0).max(3)
+}
+
+/// Columns a hint needs to show its label whole: key block, space, label.
+fn nav_need(items: &[NavItem]) -> Vec<usize> {
+    let key_block_w = nav_key_w(items) + 2;
+    items.iter().map(|it| key_block_w + 1 + text_width(&it.label)).collect()
+}
+
+fn equal_slots(n: usize, cols: usize) -> Vec<usize> {
+    let slot = cols / n;
+    let mut v = vec![slot; n];
+    v[n - 1] = cols - slot * (n - 1);
+    v
+}
+
+/// Widths that fit `need`, with the spare columns shared out evenly.
+fn spread_slots(need: &[usize], cols: usize) -> Vec<usize> {
+    let n = need.len();
+    let extra = cols - need.iter().sum::<usize>();
+    let mut v: Vec<usize> = need.iter().map(|w| w + extra / n).collect();
+    v[n - 1] += extra % n;
+    v
+}
+
+/// Slot widths for every hint row. Equal slots when every label fits in
+/// them; otherwise slots sized to the labels, kept in columns when the rows
+/// have the same number of hints, so a narrow terminal shows "Navigate"
+/// instead of "Naviga". Labels are cut only when even that does not fit.
+fn nav_slots(rows: &[Vec<NavItem>], cols: usize) -> Vec<Vec<usize>> {
+    let needs: Vec<Vec<usize>> = rows.iter().map(|r| nav_need(r)).collect();
+    let fits = |need: &[usize], slots: &[usize]| need.iter().zip(slots).all(|(n, s)| n <= s);
+    let n = rows.first().map_or(0, |r| r.len());
+
+    if n > 0 && rows.iter().all(|r| r.len() == n) {
+        let eq = equal_slots(n, cols);
+        if needs.iter().all(|need| fits(need, &eq)) {
+            return vec![eq; rows.len()];
+        }
+        let col_need: Vec<usize> = (0..n).map(|i| needs.iter().map(|need| need[i]).max().unwrap_or(0)).collect();
+        if col_need.iter().sum::<usize>() <= cols {
+            return vec![spread_slots(&col_need, cols); rows.len()];
+        }
+    }
+
+    needs
+        .iter()
+        .map(|need| {
+            if need.is_empty() {
+                return Vec::new();
+            }
+            let eq = equal_slots(need.len(), cols);
+            if !fits(need, &eq) && need.iter().sum::<usize>() <= cols {
+                spread_slots(need, cols)
+            } else {
+                eq
+            }
+        })
+        .collect()
+}
+
+fn render_nav_row(items: &[NavItem], slots: &[usize], cols: usize) -> String {
     if items.is_empty() {
         return sty("40", &" ".repeat(cols));
     }
 
-    let n = items.len();
-    let key_w = items.iter().map(|it| text_width(&it.key)).max().unwrap_or(0).max(3);
+    let key_w = nav_key_w(items);
     let key_block_w = key_w + 2;
-    let slot_w = cols / n;
-    let last_slot_w = cols - slot_w * (n - 1);
     let mut out = String::new();
 
-    for (i, item) in items.iter().enumerate() {
-        let slot = if i == n - 1 { last_slot_w } else { slot_w };
+    for (item, &slot) in items.iter().zip(slots) {
         let key_pad = key_w.saturating_sub(text_width(&item.key));
         let left = key_pad / 2;
         let key_str = format!("{}{}{}", " ".repeat(left), item.key, " ".repeat(key_pad - left));
@@ -254,8 +312,9 @@ pub fn draw_navbar(nav_rows: &[Vec<NavItem>]) {
         return;
     }
 
+    let slots = nav_slots(nav_rows, cols);
     for (r, row) in nav_rows.iter().enumerate() {
-        out.push_str(&format!("{}{}{}", at(r + 1, 1), CLR, render_nav_row(row, cols)));
+        out.push_str(&format!("{}{}{}", at(r + 1, 1), CLR, render_nav_row(row, &slots[r], cols)));
     }
     out.push_str(&format!("{}{}{}", at(nav_rows.len() + 1, 1), CLR, dim(&"─".repeat(cols))));
     for r in nav_rows.len() + 2..=MAX_NAV_ROWS + 1 {
@@ -537,6 +596,45 @@ mod tests {
     #[test]
     fn hex_colour_codes() {
         assert_eq!(hex_code("#FF8000"), "38;2;255;128;0");
+    }
+
+    fn browser_rows() -> Vec<Vec<NavItem>> {
+        let row = |items: &[(&str, &str)]| items.iter().map(|(k, l)| nav(k, l)).collect::<Vec<_>>();
+        vec![
+            row(&[("Nav", "Navigate"), ("Spc", "Select"), ("A", "All"), ("Ent", "Enter"),
+                  ("Tab", "Parent"), ("O", "Preview"), ("P", "Overlay"), ("Esc", "Deselect")]),
+            row(&[("C", "Copy"), ("X", "Cut"), ("V", "Paste"), ("R", "Rename"),
+                  ("M", "Move"), ("D", "Delete"), ("H", "History"), (".", "Hide Hidden")]),
+        ]
+    }
+
+    #[test]
+    fn nav_slots_stay_equal_when_labels_fit() {
+        let rows = browser_rows();
+        let slots = nav_slots(&rows, 150);
+        assert_eq!(slots[0], equal_slots(8, 150));
+        assert_eq!(slots[1], equal_slots(8, 150));
+    }
+
+    #[test]
+    fn nav_slots_keep_labels_whole_in_a_narrow_terminal() {
+        let rows = browser_rows();
+        let slots = nav_slots(&rows, 109);
+        // Same columns on both rows, filling the width, every label whole.
+        assert_eq!(slots[0], slots[1]);
+        assert_eq!(slots[0].iter().sum::<usize>(), 109);
+        for (row, s) in rows.iter().zip(&slots) {
+            for (need, slot) in nav_need(row).iter().zip(s) {
+                assert!(need <= slot);
+            }
+            assert_eq!(visible_len(&render_nav_row(row, s, 109)), 109);
+        }
+    }
+
+    #[test]
+    fn nav_slots_fall_back_to_equal_when_nothing_fits() {
+        let rows = browser_rows();
+        assert_eq!(nav_slots(&rows, 60)[0], equal_slots(8, 60));
     }
 
     #[test]
